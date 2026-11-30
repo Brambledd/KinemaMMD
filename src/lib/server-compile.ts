@@ -26,8 +26,8 @@ async function loadCompiler(): Promise<WasmMPLCompiler | null> {
     candidates.push(join(here, "mmd_mpl_bg.wasm"))
     candidates.push(join(here, "..", "..", "node_modules", "mmd-mpl", "mmd_mpl_bg.wasm"))
   } catch { /* import.meta.url 不可用 */ }
-  if (process.env.POPO_ROOT?.trim()) {
-    candidates.push(join(process.env.POPO_ROOT.trim(), "node_modules", "mmd-mpl", "mmd_mpl_bg.wasm"))
+  if (process.env.KINEMA_ROOT?.trim()) {
+    candidates.push(join(process.env.KINEMA_ROOT.trim(), "node_modules", "mmd-mpl", "mmd_mpl_bg.wasm"))
   }
   try {
     candidates.push(join(process.cwd(), "node_modules", "mmd-mpl", "mmd_mpl_bg.wasm"))

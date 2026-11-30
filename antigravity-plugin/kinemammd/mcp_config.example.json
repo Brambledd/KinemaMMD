@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "kinemammd": {
+      "command": "node",
+      "args": ["<KINEMA_ROOT>/src/mcp/mmd-mcp-server.ts"],
+      "env": {
+        "KINEMA_ROOT": "<KINEMA_ROOT>"
+      }
+    }
+  }
+}

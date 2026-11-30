@@ -3,13 +3,13 @@
  *
  * Generates self-contained Blender 4.x Python code that:
  *   1. Scrubs to the requested animation frame & auto-frames the evaluated character bounding box.
- *   2. Spawns temporary diagnostic overlays in collection `PoPo_Diag`:
+ *   2. Spawns temporary diagnostic overlays in collection `Kinema_Diag`:
  *        - Ground contact status rings around feet/toes/hands/knees (green = flush [0..4cm], yellow = near, red = sunken <-0.8cm)
  *        - Anatomical spine polyline (腰 -> 上半身 -> 上半身2 -> 首 -> 頭)
  *        - Approximate CoM sphere + vertical plumb drop + XZ support polygon outline
  *   3. Renders 4 distortion-free views (Front Ortho, Side Ortho, 3/4 Hero Persp, Top-Down Ortho) via BLENDER_WORKBENCH.
  *   4. Composites them into a single 2x2 PNG contact sheet using pure numpy + zlib + struct (zero PIL dependency).
- *   5. Always cleans up `PoPo_Diag`, temp cameras, temp renders, and restores previous scene state in `finally`.
+ *   5. Always cleans up `Kinema_Diag`, temp cameras, temp renders, and restores previous scene state in `finally`.
  *   6. Returns rich structured 3D geometry telemetry (heights in cm, actual skinned mesh min_z_cm, joint angles, spine straightness).
  */
 
@@ -22,7 +22,7 @@ export interface BlenderDiagnosticOptions {
   frame?: number
   /** Optional armature object name override (default: auto-detect first ARMATURE) */
   armatureName?: string
-  /** Absolute output PNG path (default: E:\PoPo\.tmp\blender-diag-f<frame>.png) */
+  /** Absolute output PNG path (default: <cwd>\.tmp\blender-diag-f<frame>.png) */
   outPngPath?: string
   /** Pixel size of each quadrant tile (default: 512 -> 1024x1024 final 2x2 sheet) */
   tileSize?: number
@@ -84,7 +84,7 @@ TMP_DIR = ${tmpDir}
 TILE = ${tileSize}
 SHOW_OVERLAYS = ${showOverlays}
 ENGINE_CHOICE = ${engineChoice}
-MARKER = "__POPO_DIAG_JSON__:"
+MARKER = "__KINEMA_DIAG_JSON__:"
 
 os.makedirs(os.path.dirname(OUT_PNG), exist_ok=True)
 os.makedirs(TMP_DIR, exist_ok=True)
@@ -100,7 +100,7 @@ prev_filepath = scene.render.filepath
 prev_fmt = scene.render.image_settings.file_format
 prev_color_mode = scene.render.image_settings.color_mode
 
-diag_col_name = "PoPo_Diag"
+diag_col_name = "Kinema_Diag"
 created_mats = []
 created_meshes = []
 created_objs = []
@@ -219,7 +219,7 @@ try:
     # Collect evaluated skinned mesh vertices belonging to character meshes
     mesh_objs = [o for o in bpy.data.objects if o.type == 'MESH' and (o.parent == arm or any(m.type == 'ARMATURE' and m.object == arm for m in o.modifiers)) and o.name != diag_col_name]
     if not mesh_objs:
-        mesh_objs = [o for o in bpy.data.objects if o.type == 'MESH' and not o.name.startswith("PoPo_")]
+        mesh_objs = [o for o in bpy.data.objects if o.type == 'MESH' and not o.name.startswith("Kinema_")]
 
     bb_min = Vector((1e9, 1e9, 1e9))
     bb_max = Vector((-1e9, -1e9, -1e9))
@@ -313,7 +313,7 @@ try:
 
     com_inside = point_in_convex_2d(com_w.x, com_w.y, [(p.x, p.y) for p in support_pts]) if (com_w and len(support_pts) >= 3) else None
 
-    # Create temporary PoPo_Diag collection
+    # Create temporary Kinema_Diag collection
     old_col = bpy.data.collections.get(diag_col_name)
     if old_col: bpy.data.collections.remove(old_col)
     diag_col = bpy.data.collections.new(diag_col_name)
@@ -354,8 +354,8 @@ try:
     ortho_scale = max(size.x, size.y, size.z, 0.55) * 1.28
     dist = ortho_scale * 2.4
 
-    cam_data = bpy.data.cameras.new("PoPo_DiagCam")
-    cam_obj = bpy.data.objects.new("PoPo_DiagCam", cam_data)
+    cam_data = bpy.data.cameras.new("Kinema_DiagCam")
+    cam_obj = bpy.data.objects.new("Kinema_DiagCam", cam_data)
     diag_col.objects.link(cam_obj)
     scene.camera = cam_obj
 
@@ -464,7 +464,7 @@ export async function renderBlenderDiagnosticSheet(
       ? res.output
       : JSON.stringify(res ?? "")
 
-  const marker = "__POPO_DIAG_JSON__:"
+  const marker = "__KINEMA_DIAG_JSON__:"
   const idx = rawOut.lastIndexOf(marker)
   if (idx < 0) {
     throw new Error(`Blender diagnostic did not emit telemetry marker. Output:\n${rawOut}`)

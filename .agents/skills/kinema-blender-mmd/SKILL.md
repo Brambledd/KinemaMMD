@@ -1,21 +1,21 @@
 ---
-name: popo-blender-mmd
+name: kinema-blender-mmd
 description: >-
-  Semantic-Kinematic MMD/PMX motion pipeline powered by PoPo MCP's automatic model re-modeling
+  Semantic-Kinematic MMD/PMX motion pipeline powered by KinemaMMD MCP's automatic model re-modeling
   (Rig Profile with multi-slice elliptical hulls, mesh-snapped surface anchors, 6-DOF palm basis,
-  and open-eye morph channels) and continuous 30fps hybrid-dynamics solver (compile_motion_intent),
-  paired with Blender mmd_tools v4.2+ for live viewport preview, polish, and final VMD export.
+  and open-eye morph channels) and continuous 30fps whole-body multi-contact solver (compile_motion_intent),
+  paired with Blender mmd_tools v4.2+ for live viewport preview, 4-view diagnostics, polish, and VMD export.
 ---
 
-# PoPo + Blender MMD Motion Workflow (`compile_motion_intent`)
+# KinemaMMD + Blender MMD Motion Workflow (`compile_motion_intent`)
 
-Use this skill whenever creating, refining, or previewing 3D character motions for `.pmx` models across **PoPo MCP (`popo-mmd`)** and **Blender (`mmd_tools`)**. `popo-mmd` directly provides `compile_motion_intent`, `list_models`, `inspect_vmd_file`, `push_vmd_to_stage`, `inspect_duo`, and the native Blender bridge (`get_blender_scene_info`, `execute_blender_code`, `get_blender_viewport` on `127.0.0.1:9876`).
+Use this skill whenever creating, refining, or previewing 3D character motions for `.pmx` models across **KinemaMMD MCP (`kinemammd`)** and **Blender (`mmd_tools`)**. `kinemammd` directly provides `compile_motion_intent`, `list_models`, `inspect_vmd_file`, `inspect_duo`, `compile_duo_motion_intent`, and the native Blender bridge (`get_blender_scene_info`, `execute_blender_code`, `get_blender_viewport`, `render_blender_diagnostic_sheet` on `127.0.0.1:9876`).
 
 ---
 
 ## Core Architecture (Why `compile_motion_intent`)
 
-Never hand-author raw per-bone FK Euler angles. Always author high-level beat-based **`MotionIntent` JSON** and compile via **`popo-mmd.compile_motion_intent`**:
+Never hand-author raw per-bone FK Euler angles. Always author high-level beat-based **`MotionIntent` JSON** and compile via **`kinemammd.compile_motion_intent`**:
 
 1. **Automatic PMX Re-modeling (`<model>.rig-profile.json`, via `src/lib/rig-profile.ts`)**
    - **Neutral Pose Zero-Point**: Automatically converts A-pose / T-pose into a relaxed standing zero-point.
@@ -38,7 +38,7 @@ Never hand-author raw per-bone FK Euler angles. Always author high-level beat-ba
 
 ## Stage 1 — Author `MotionIntent` & Compile (`compile_motion_intent`)
 
-Call **`popo-mmd.compile_motion_intent`** with `{ modelId, intent, outVmdPath }` (set `rebuildProfile: true` if the PMX changed).
+Call **`kinemammd.compile_motion_intent`** with `{ modelId, intent, outVmdPath }` (set `rebuildProfile: true` if the PMX changed).
 
 ### `MotionIntent` JSON Schema
 
@@ -107,8 +107,8 @@ Connect to local Blender (`127.0.0.1:9876`, `N` → `MCP for Blender` → Connec
 import bpy, os, math
 from mathutils import Euler, Vector
 
-PMX_PATH = r"E:\PoPo\public\models\topaz\topaz.pmx"
-VMD_PATH = r"E:\PoPo\.tmp\intent-motion.vmd"
+PMX_PATH = r"<KINEMA_ROOT>\public\models\topaz\topaz.pmx"
+VMD_PATH = r"<KINEMA_ROOT>\.tmp\intent-motion.vmd"
 
 # Remove default Cube if present
 cube = bpy.data.objects.get("Cube")
@@ -170,7 +170,7 @@ if arm.animation_data and arm.animation_data.action:
 
 # 6) Optional: Add Corrective Smooth right after Armature modifier to preserve joint volume on deep bends
 if mesh is not None:
-    mod = mesh.modifiers.get("PoPo_CorrectiveSmooth") or mesh.modifiers.new("PoPo_CorrectiveSmooth", "CORRECTIVE_SMOOTH")
+    mod = mesh.modifiers.get("Kinema_CorrectiveSmooth") or mesh.modifiers.new("Kinema_CorrectiveSmooth", "CORRECTIVE_SMOOTH")
     mod.factor = 0.5
     mod.iterations = 5
     mod.smooth_type = "LENGTH_WEIGHTED"
@@ -228,12 +228,12 @@ assert os.path.exists(FINAL_VMD_PATH) and os.path.getsize(FINAL_VMD_PATH) > 0
 
 ---
 
-## Stage 3 — Final Verification, Stage Playback & Duo
+## Stage 3 — Final Verification, 4-View Diagnostics & Duo
 
-- **Verify external/exported `.vmd`**: Call `popo-mmd.inspect_vmd_file` (`vmdPath`, `modelId`, optional `renderViews: true`) to confirm `ok: true`, `critic.passed: true`, and `groundContact.offendingFrames: 0`.
-- **PoPo 3D Web Stage (optional)**: If `http://127.0.0.1:4000` is running (`npm run dev`), call `popo-mmd.push_vmd_to_stage` with `vmdPath`, `modelId`, and `title`.
+- **Verify external/exported `.vmd`**: Call `kinemammd.inspect_vmd_file` (`vmdPath`, `modelId`, optional `renderViews: true`) to confirm `ok: true`, `critic.passed: true`, and `groundContact.offendingFrames: 0`.
+- **Blender 4-View Diagnostic Loop**: Call `kinemammd.render_blender_diagnostic_sheet` (`frame`, optional `tileSize`, `showOverlays: true`) to capture Front/Side/Hero/Top views with ground contact rings, CoM plumb line, and skinned mesh minimum Z telemetry.
 - **Two-Person Duo Scenes (`compile_duo_motion_intent`)**:
-  - Use **`popo-mmd.compile_duo_motion_intent`** (`DuoMotionIntent`) for synchronized two-person scenes instead of compiling A & B blindly.
+  - Use **`kinemammd.compile_duo_motion_intent`** (`DuoMotionIntent`) for synchronized two-person scenes instead of compiling A & B blindly.
   - Supports dynamic `"partner:head" | "partner:hand_l/r" | "partner:shoulder_l/r" | "partner:cheek_l/r" | "partner:waist_l/r"` hand targets, declarative `contacts` (`hold_hands`, `high_five`, `pat_shoulder`, `hand_on_waist`), optional per-beat `placementA`/`placementB` movement, and cross-actor body/cloth collision avoidance.
   - **`gaze` is strictly opt-in and independent**: actors do NOT force eye contact by default (ideal for side-by-side camera poses or asymmetric focus). Set `gaze.target` to `"partner:head"` / `"partner:hand_l/r"` or `[x, y, z]` only when attention is desired.
   - Import both rigs into Blender using `blenderScene` from the response with explicit object references (`ROOT_A` / `ROOT_B`, `ARM_A` / `ARM_B` — never `next(o for o in bpy.data.objects ...)` in a duo scene).

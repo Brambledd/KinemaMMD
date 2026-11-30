@@ -38,7 +38,7 @@ const pass = (label) => {
 }
 
 // 2. MCP stdio end-to-end duo tests
-const child = spawn(process.execPath, [path.join(root, "src/mcp/popo-mcp-server.ts")], {
+const child = spawn(process.execPath, [path.join(root, "src/mcp/mmd-mcp-server.ts")], {
   cwd: root,
   stdio: ["pipe", "pipe", "pipe"],
 })

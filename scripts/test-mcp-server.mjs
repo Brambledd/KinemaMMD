@@ -17,7 +17,7 @@ console.log = (...a) => {
   rawLog(...a)
 }
 
-const child = spawn(process.execPath, [path.join(root, "src/mcp/popo-mcp-server.ts")], {
+const child = spawn(process.execPath, [path.join(root, "src/mcp/mmd-mcp-server.ts")], {
   cwd: root,
   stdio: ["pipe", "pipe", "pipe"],
 })
@@ -60,7 +60,7 @@ function rpc(method, params) {
 
 try {
   const init = await rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {} })
-  assert.equal(init.serverInfo.name, "popo-mmd")
+  assert.equal(init.serverInfo.name, "kinemammd")
   console.log("  ok  initialize")
 
   const listed = await rpc("tools/list", {})
@@ -73,7 +73,6 @@ try {
     "render_pose_views",
     "export_motion",
     "inspect_vmd_file",
-    "push_vmd_to_stage",
     "inspect_duo",
     "get_blender_scene_info",
     "execute_blender_code",
@@ -86,7 +85,7 @@ try {
     assert(t.description && t.description.length > 20, `${t.name} needs a description`)
     assert.equal(t.inputSchema.type, "object", `${t.name} schema must be an object`)
   }
-  console.log("  ok  tools/list (15 tools, make_motion first)")
+  console.log("  ok  tools/list (14 tools, make_motion first)")
 
   const modelsRes = await rpc("tools/call", { name: "list_models", arguments: {} })
   const models = JSON.parse(modelsRes.content[0].text)
@@ -162,7 +161,7 @@ try {
 
   const exportRes = await rpc("tools/call", {
     name: "export_motion",
-    arguments: { mpl: scratchMpl, modelId: "topaz", pushToStage: false },
+    arguments: { mpl: scratchMpl, modelId: "topaz" },
   })
   const exported = JSON.parse(exportRes.content[0].text)
   assert.equal(exported.ok, true)
@@ -186,7 +185,7 @@ try {
     // Ground bake fixes frame-between sinking only — an authored floating-foot key pose must survive it untouched.
     assert(badRes.groundContact && badRes.groundContact.feet, "groundContact telemetry must be present")
     const blockedExport = JSON.parse(
-      (await rpc("tools/call", { name: "export_motion", arguments: { mpl: badSquatMpl, modelId: "topaz", pushToStage: false } })).content[0].text
+      (await rpc("tools/call", { name: "export_motion", arguments: { mpl: badSquatMpl, modelId: "topaz" } })).content[0].text
     )
     assert.equal(blockedExport.ok, false)
     assert.equal(blockedExport.blockedByQualityGate, true)
@@ -258,7 +257,7 @@ main {
       `raw critic ${goodRes.criticRaw ? "FAIL → fixed by ground bake" : "pass"}, +${goodRes.groundBake.insertedKeys} bake keys, keys ${goodRes.rawKeyCount}→${goodRes.finalKeyCount})`
   )
 
-  // Blocking export for Blender handoff + inspect_vmd_file + push_vmd_to_stage gate
+  // Blocking export for Blender handoff + inspect_vmd_file gate
   const handoffBase = ".tmp/test-handoff/squat-blocking"
   const blockingExport = JSON.parse(
     (
@@ -271,7 +270,6 @@ main {
   assert.equal(blockingExport.ok, true)
   assert.equal(blockingExport.mode, "blocking")
   assert.equal(blockingExport.enhanced, false)
-  assert.equal(blockingExport.stagePush.skipped, true)
   assert(blockingExport.blenderHandoff?.vmdPath && fs.existsSync(blockingExport.blenderHandoff.vmdPath))
   assert.equal(blockingExport.blenderHandoff.importArgs.margin, 0)
   // Guardrail: blocking keys are never enhanced, never baked — byte-for-byte the sparse compile output.
@@ -304,22 +302,6 @@ main {
     `  ok  inspect_vmd_file (keys=${vmdReport.boneKeyCount}, dur=${vmdReport.durationSec}s, as-is ok=${vmdReport.ok}, ` +
       `bake preview: +${vmdReport.groundBakePreview.insertedKeys} keys → ${vmdReport.groundBakePreview.after.offendingFrames} offending)`
   )
-
-  // Quality gate on push_vmd_to_stage must block broken VMD
-  const badVmdPath = path.join(root, ".tmp/mcp-verify/squat-standard-3x.vmd")
-  if (fs.existsSync(badVmdPath)) {
-    const blockedPush = JSON.parse(
-      (
-        await rpc("tools/call", {
-          name: "push_vmd_to_stage",
-          arguments: { vmdPath: badVmdPath, modelId: "topaz" },
-        })
-      ).content[0].text
-    )
-    assert.equal(blockedPush.ok, false)
-    assert.equal(blockedPush.blockedByQualityGate, true)
-    console.log("  ok  push_vmd_to_stage blocks broken external VMD")
-  }
 
   // ---- make_motion: 一次调用 = 编译 → 成品管线 → 闸门 → 分镜 → 报告（词库原语）
   const mkBase = ".tmp/test-make/squat-default"
@@ -454,7 +436,7 @@ main {
 
   // 闸门：作者姿势本身沉地（直腿 + 重心下移 4u，没有可修的过渡段）→ 报告作为 MCP 错误返回（仍带分镜与完整诊断）；force=true 则正常返回 ok=false
   const brokenMpl = `@pose sink {\n    center move down 4;\n    leg_l reset;\n    leg_r reset;\n    knee_l reset;\n    knee_r reset;\n}\n@animation a {\n    0: sink;\n    2: sink;\n}\nmain {\n    a;\n}`
-  const blockedRes = await rpc("tools/call", { name: "make_motion", arguments: { mpl: brokenMpl, pushToStage: true } })
+  const blockedRes = await rpc("tools/call", { name: "make_motion", arguments: { mpl: brokenMpl } })
   assert.equal(blockedRes.isError, true, "failed gate must surface as an MCP error")
   assert.equal(blockedRes.content[0].type, "image", "diagnostics still carry the storyboard")
   const blocked = JSON.parse(blockedRes.content[1].text)
@@ -473,7 +455,6 @@ main {
   )
   assert.deepEqual(blocked.verdict.directiveErrors, [])
   assert.match(blocked.vmd.sha256, /^[0-9a-f]{64}$/)
-  assert.equal(blocked.stagePush.ok, false, "a failed gate never reaches the stage")
   const forcedRes = await rpc("tools/call", { name: "make_motion", arguments: { mpl: brokenMpl, force: true, includeVmdBase64: true } })
   assert.equal(forcedRes.isError, undefined, "force=true returns the report instead of an error")
   const forced = JSON.parse(forcedRes.content[1].text)
@@ -482,7 +463,7 @@ main {
   assert.equal(forced.vmd.bytes, Buffer.from(forced.vmd.base64, "base64").length, "includeVmdBase64 embeds the exact final bytes")
   console.log(
     `  ok  make_motion quality gate (authored sink: ${blocked.verdict.groundContact.offendingFrames} offending foot-frames, ` +
-      `${blocked.verdict.critic.issueCount} issue(s) e.g. ${blocked.verdict.critic.issues[0].code}; isError + no push; force returns report)`
+      `${blocked.verdict.critic.issueCount} issue(s) e.g. ${blocked.verdict.critic.issues[0].code}; isError; force returns report)`
   )
 
   const unknownRes = await rpc("tools/call", { name: "make_motion", arguments: { primitive: "moonwalk" } })

@@ -1,20 +1,22 @@
 /**
- * PoPo MCP Server (stdio JSON-RPC 2.0) — Blender-free MMD / PMX Motion Workbench.
+ * KinemaMMD MCP Server (stdio JSON-RPC 2.0) — Semantic-Kinematic MMD / PMX Motion Workbench.
  *
- * Exposes PoPo's deterministic 3D toolchain as MCP tools for external Agents
- * (Antigravity, Claude Code, Cursor, DSH, etc.):
- *   - make_motion            (one call: compile → finalize → gate → storyboard → report)
+ * Exposes deterministic 3D MMD/PMX motion tools as MCP tools for external Agents
+ * (Antigravity, Claude Code, Cursor, etc.):
+ *   - make_motion                    (one call: compile → finalize → gate → storyboard → report)
  *   - list_models
  *   - inspect_pmx
  *   - compile_and_inspect_mpl2
  *   - render_pose_views
  *   - export_motion
  *   - inspect_vmd_file
- *   - push_vmd_to_stage
- *   - inspect_duo            (two-actor world transform, collision/distance check & duo render)
- *   - get_blender_scene_info (inspect running Blender scene via blender_mcp.py socket bridge)
- *   - execute_blender_code   (run bpy / mmd_tools Python inside connected local Blender GUI)
- *   - get_blender_viewport   (capture offscreen 3D viewport PNG from connected Blender)
+ *   - inspect_duo                    (two-actor world transform, collision/distance check & duo render)
+ *   - compile_motion_intent          (full-body multi-contact 30fps solver)
+ *   - compile_duo_motion_intent      (joint two-actor solver)
+ *   - get_blender_scene_info         (inspect running Blender scene via blender_mcp.py socket bridge)
+ *   - execute_blender_code           (run bpy / mmd_tools Python inside connected local Blender GUI)
+ *   - get_blender_viewport           (capture offscreen 3D viewport PNG from connected Blender)
+ *   - render_blender_diagnostic_sheet (2x2 orthographic + hero diagnostic sheet with 3D overlays)
  *
  * IMPORTANT: stdout is strictly reserved for JSON-RPC 2.0 frames. All diagnostic
  * logs are redirected to stderr.
@@ -62,8 +64,8 @@ import {
 import { resolveBlenderEndpoint, sendBlenderCommand } from "../lib/blender-bridge.ts"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const ROOT_DIR = process.env.POPO_ROOT?.trim()
-  ? path.resolve(process.env.POPO_ROOT.trim())
+const ROOT_DIR = process.env.KINEMA_ROOT?.trim()
+  ? path.resolve(process.env.KINEMA_ROOT.trim())
   : path.resolve(__dirname, "../..")
 const PUBLIC_DIR = path.join(ROOT_DIR, "public")
 
@@ -458,24 +460,6 @@ function stringifyReport(value: unknown, indent = 0): string {
   return JSON.stringify(value)
 }
 
-/**
- * 把成品 VMD 推到舞台（export_motion / make_motion 共用）。带字节：舞台拿到 vmdBase64 就按字节播放，
- * 烘焙键不会在客户端重新编译/增强时丢失；mpl 只作编辑器标签。
- */
-async function pushMotionToStage(args: Record<string, unknown>, body: Record<string, unknown>): Promise<unknown> {
-  const stageUrl = (typeof args.stageUrl === "string" && args.stageUrl.trim() ? args.stageUrl.trim() : "http://127.0.0.1:4000").replace(/\/+$/, "")
-  try {
-    const pushRes = await fetch(`${stageUrl}/api/stage-push`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    })
-    return pushRes.ok ? await pushRes.json() : { ok: false, status: pushRes.status, error: await pushRes.text().catch(() => "") }
-  } catch (e) {
-    return { ok: false, error: `Stage server unreachable at ${stageUrl} (${e instanceof Error ? e.message : String(e)})` }
-  }
-}
-
 function buildBiomechanicalWarnings(
   mpl: string,
   mplWarnings: string[],
@@ -587,7 +571,7 @@ const TOOLS = [
   {
     name: "make_motion",
     description:
-      "One-call motion maker — start here. Input is either an MPL2 script (mpl) or a lexicon primitive with params (e.g. primitive='squat', params={depth:1, cycles:3, tempo:1}; primitive names and params are listed by inspect_pmx). The call compiles, finalizes (vmd-enhancer + ground-contact bake = exactly what the stage plays and what export_motion final writes), runs the per-frame kinematic + ground-contact quality gate, renders a storyboard PNG, and returns ONE report: verdict (ok, critic, groundContact, groundNotes, actionableWarnings), vmd (bytes, sha256, key count, file path when saved), per-frame foot/hip height curves (footL/footR sole offset vs rest foot height, footLift, hipDrop), a telemetry row per authored timeline entry (keyframes), exact 3D bone coordinates at sampleTimes (coords), and the storyboard tiles. Options: outBasePath writes <base>.mpl/.vmd/.png/.json; pushToStage sends the final bytes to the PoPo stage; force returns a failed report instead of an MCP error. The step-by-step tools (compile_and_inspect_mpl2, render_pose_views, export_motion, ...) stay available.",
+      "One-call motion maker — start here. Input is either an MPL2 script (mpl) or a lexicon primitive with params (e.g. primitive='squat', params={depth:1, cycles:3, tempo:1}; primitive names and params are listed by inspect_pmx). The call compiles, finalizes (vmd-enhancer + ground-contact bake = what export_motion final writes), runs the per-frame kinematic + ground-contact quality gate, renders a storyboard PNG, and returns ONE report: verdict (ok, critic, groundContact, groundNotes, actionableWarnings), vmd (bytes, sha256, key count, file path when saved), per-frame foot/hip height curves (footL/footR sole offset vs rest foot height, footLift, hipDrop), a telemetry row per authored timeline entry (keyframes), exact 3D bone coordinates at sampleTimes (coords), and the storyboard tiles. Options: outBasePath writes <base>.mpl/.vmd/.png/.json; force returns a failed report instead of an MCP error.",
     inputSchema: {
       type: "object",
       properties: {
@@ -607,13 +591,11 @@ const TOOLS = [
           items: { type: "number" },
           description: "Optional timestamps (seconds) to also return exact 3D bone coordinates (coords) on the final motion",
         },
-        title: { type: "string", description: "Optional motion title (stage notice / storyboard label)" },
+        title: { type: "string", description: "Optional motion title (storyboard label)" },
         outBasePath: {
           type: "string",
           description: "Optional file path prefix (relative to repo root): writes <base>.mpl, .vmd, .png (storyboard) and .json (this report)",
         },
-        pushToStage: { type: "boolean", description: "Push the final VMD bytes to the running PoPo stage (default false; only when the gate passes or force=true)" },
-        stageUrl: { type: "string", description: "PoPo web server URL (default: http://127.0.0.1:4000)" },
         includeVmdBase64: { type: "boolean", description: "Embed the final VMD bytes as base64 in the report (default false)" },
         storyboard: { type: "boolean", description: "Render the storyboard PNG (default true; a 3-view PNG when the motion is shorter than 1.5s)" },
         maxTiles: { type: "number", description: "Max storyboard tiles (default 6)" },
@@ -624,7 +606,7 @@ const TOOLS = [
   },
   {
     name: "list_models",
-    description: "List available .pmx character models in the PoPo workspace.",
+    description: "List available .pmx character models in the workspace.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -685,7 +667,7 @@ const TOOLS = [
   {
     name: "export_motion",
     description:
-      "Validate, finalize, and export an MPL2 script: compiles, finalizes (mode='final': vmd-enhancer + ground-contact bake so feet stay on the floor on every rendered frame; mode='blocking': clean un-enhanced, un-baked sparse keyframes for Blender mmd_tools polish), runs the kinematic critic gate (blocks broken motions unless force=true; in blocking mode the gate is judged on a ground-baked preview of the keys because Blender handles last-mile grounding — so blocking and final agree), optionally saves .mpl/.vmd files to disk, and optionally pushes the exact final VMD bytes live to the PoPo 3D web stage. Returns groundContact / groundBake / groundNotes.",
+      "Validate, finalize, and export an MPL2 script: compiles, finalizes (mode='final': vmd-enhancer + ground-contact bake so feet stay on the floor on every rendered frame; mode='blocking': clean un-enhanced, un-baked sparse keyframes for Blender mmd_tools polish), runs the kinematic critic gate (blocks broken motions unless force=true; in blocking mode the gate is judged on a ground-baked preview of the keys because Blender handles last-mile grounding — so blocking and final agree), and optionally saves .mpl/.vmd files to disk. Returns groundContact / groundBake / groundNotes.",
     inputSchema: {
       type: "object",
       properties: {
@@ -696,12 +678,10 @@ const TOOLS = [
           type: "string",
           enum: ["final", "blocking"],
           description:
-            "'blocking' exports clean un-enhanced, un-baked sparse keyframes for Blender mmd_tools polish (defaults enhance=false, pushToStage=false) and returns blenderHandoff metadata. Default: 'final'.",
+            "'blocking' exports clean un-enhanced, un-baked sparse keyframes for Blender mmd_tools polish (defaults enhance=false) and returns blenderHandoff metadata. Default: 'final'.",
         },
         enhance: { type: "boolean", description: "Apply vmd-enhancer polish (default: true in final, false in blocking; ignored in blocking)" },
-        pushToStage: { type: "boolean", description: "Push live to running PoPo stage (default: true in final, false in blocking)" },
-        stageUrl: { type: "string", description: "PoPo web server URL (default: http://127.0.0.1:4000)" },
-        title: { type: "string", description: "Optional motion title shown in stage notice" },
+        title: { type: "string", description: "Optional motion title" },
         outBasePath: {
           type: "string",
           description: "Optional file path prefix (without extension) to write <outBasePath>.mpl and <outBasePath>.vmd",
@@ -718,7 +698,7 @@ const TOOLS = [
   {
     name: "inspect_vmd_file",
     description:
-      "Inspect an external .vmd file (e.g. exported after Blender mmd_tools polish): runs PoPo's FK kinematic critic on every rendered frame (engine-accurate interpolation), self-collision audit, foot-lift/hip-hinge telemetry, per-frame ground-contact offsets vs rest foot height — plus a ground-bake preview when the file is still un-baked (blocking exports) — and optionally renders orthographic PNG views for visual verification. ok=false means the file as-is would fail the stage quality gate.",
+      "Inspect an external .vmd file (e.g. exported after Blender mmd_tools polish): runs FK kinematic critic on every rendered frame (engine-accurate interpolation), self-collision audit, foot-lift/hip-hinge telemetry, per-frame ground-contact offsets vs rest foot height — plus a ground-bake preview when the file is still un-baked (blocking exports) — and optionally renders orthographic PNG views for visual verification. ok=false means the file as-is fails the kinematic quality gate.",
     inputSchema: {
       type: "object",
       properties: {
@@ -733,27 +713,6 @@ const TOOLS = [
         renderViews: {
           type: "boolean",
           description: "Also render multi-view / storyboard PNG for visual verification (default: false)",
-        },
-      },
-      required: ["vmdPath"],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "push_vmd_to_stage",
-    description:
-      "Run kinematic critic gate on an exported .vmd file (e.g. Blender-polished final VMD) and push its raw bytes directly to the running PoPo 3D web stage (http://127.0.0.1:4000) without re-running vmd-enhancer.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        vmdPath: { type: "string", description: "Path to the .vmd file (relative to repo root or absolute)" },
-        modelId: { type: "string", description: "Model id (default: topaz)" },
-        pmxPath: { type: "string", description: "Optional local .pmx path (relative to repo root or absolute), overriding modelId" },
-        title: { type: "string", description: "Optional motion title shown in stage notice" },
-        stageUrl: { type: "string", description: "PoPo web server URL (default: http://127.0.0.1:4000)" },
-        force: {
-          type: "boolean",
-          description: "Push even if kinematic critic reports errors (default: false)",
         },
       },
       required: ["vmdPath"],
@@ -888,7 +847,7 @@ const TOOLS = [
   {
     name: "compile_motion_intent",
     description:
-      "Compile a high-level beat-based MotionIntent JSON directly into a smooth, grounded .vmd using PoPo's Semantic-Kinematic Rig Profile (multi-slice elliptical hulls, mesh-snapped surface anchors, 6-DOF palm basis, hybrid spring-damper dynamics, 2-bone Leg IK grounding, soft-tissue coupling for 腕捩/グルーブ/胸, and Verlet secondary physics chains for hair/ribbons/skirts).",
+      "Compile a high-level beat-based MotionIntent JSON directly into a smooth, grounded .vmd using the Semantic-Kinematic Rig Profile (multi-slice elliptical hulls, mesh-snapped surface anchors, 6-DOF palm basis, hybrid spring-damper dynamics, 2-bone Leg IK grounding, soft-tissue coupling for 腕捩/グルーブ/胸, and Verlet secondary physics chains for hair/ribbons/skirts).",
     inputSchema: {
       type: "object",
       properties: {
@@ -1178,7 +1137,6 @@ async function handleToolCall(name: string, args: Record<string, unknown>) {
     // 这样 blocking 与 final / compile_and_inspect_mpl2 的结论一致。
     const gate = exportMode === "blocking" ? finalizeMotion(audit.vmd, bones, { enhance: false, bake: true, mplSource: mpl }) : fin
     const shouldEnhance = fin.enhanced
-    const shouldPush = args.pushToStage !== undefined ? Boolean(args.pushToStage) : exportMode !== "blocking"
     const keys = readVmdBoneKeys(finalVmd) ?? []
     const maxFrame = keys.reduce((m, k) => Math.max(m, k.frame), 0)
     const durationSec = Number((maxFrame / 30).toFixed(2))
@@ -1236,18 +1194,6 @@ async function handleToolCall(name: string, args: Record<string, unknown>) {
       writtenFiles.push(`${base}.mpl`, writtenVmdPath)
     }
 
-    let stagePushResult: unknown = { skipped: true }
-    if (shouldPush) {
-      // baseRotated / legsKeyed 取自 compileMPL2（与舞台 MPL 路径判定同源）。
-      stagePushResult = await pushMotionToStage(args, {
-        mpl,
-        vmdBase64: Buffer.from(finalVmd).toString("base64"),
-        baseRotated: Boolean(res.baseRotated),
-        legsKeyed: Boolean(res.legsKeyed),
-        title: typeof args.title === "string" ? args.title : undefined,
-      })
-    }
-
     const pmxAbsPath = path.join(PUBLIC_DIR, entry.url.replace(/^\/+/, ""))
     const blenderHandoff =
       exportMode === "blocking"
@@ -1284,7 +1230,6 @@ async function handleToolCall(name: string, args: Record<string, unknown>) {
               qualityGate,
               writtenFiles,
               blenderHandoff,
-              stagePush: stagePushResult,
             },
             null,
             2
@@ -1444,21 +1389,6 @@ async function handleToolCall(name: string, args: Record<string, unknown>) {
       fixHint,
     }))
 
-    let stagePush: unknown
-    if (args.pushToStage === true) {
-      if (gatePassed || forced) {
-        stagePush = await pushMotionToStage(args, {
-          mpl,
-          vmdBase64: Buffer.from(finalVmd).toString("base64"),
-          baseRotated: Boolean(res.baseRotated),
-          legsKeyed: Boolean(res.legsKeyed),
-          title: typeof args.title === "string" ? args.title : String(source.primitive ?? "make_motion"),
-        })
-      } else {
-        stagePush = { ok: false, skipped: true, reason: "quality gate failed — pass force=true to push anyway" }
-      }
-    }
-
     const report = {
       ok: gatePassed,
       forced: forced || undefined,
@@ -1500,7 +1430,6 @@ async function handleToolCall(name: string, args: Record<string, unknown>) {
       coords,
       storyboard: storyboard ? { ...storyboard, path: pngPath } : undefined,
       writtenFiles,
-      stagePush,
     }
     const text = stringifyReport(report)
     if (jsonPath) fs.writeFileSync(jsonPath, text, "utf8")
@@ -1598,93 +1527,6 @@ async function handleToolCall(name: string, args: Record<string, unknown>) {
       ),
     })
     return { content }
-  }
-
-  if (name === "push_vmd_to_stage") {
-    const rawPath = typeof args.vmdPath === "string" ? args.vmdPath.trim() : ""
-    if (!rawPath) throw new Error("vmdPath is required")
-    const absPath = path.resolve(ROOT_DIR, rawPath)
-    if (!fs.existsSync(absPath)) throw new Error(`VMD file not found: ${absPath}`)
-    const vmdBytes = new Uint8Array(fs.readFileSync(absPath))
-    const { bones } = loadModelFromArgs(args)
-    const keys = readVmdBoneKeys(vmdBytes) ?? []
-    if (keys.length === 0) throw new Error(`VMD contains 0 bone keyframes: ${absPath}`)
-
-    const maxFrame = keys.reduce((m, k) => Math.max(m, k.frame), 0)
-    const durationSec = Number((maxFrame / 30).toFixed(2))
-    const critic = critiquePoseVmd(bones, vmdBytes, "", [{ index: 0, start: 0, end: durationSec }])
-    if (critic && !critic.passed && args.force !== true) {
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(
-              {
-                ok: false,
-                blockedByQualityGate: true,
-                critic,
-                groundContact: groundSummaryOf(bones, vmdBytes),
-                message: "Push blocked by kinematic quality gate. Fix in Blender or pass force=true to override.",
-              },
-              null,
-              2
-            ),
-          },
-        ],
-      }
-    }
-
-    const baseRotated = keys.some(
-      (k) => k.jp === "全ての親" && (Math.abs(k.quat[0]) > 1e-3 || Math.abs(k.quat[1]) > 1e-3 || Math.abs(k.quat[2]) > 1e-3)
-    )
-    const legSet = new Set(["左足", "右足", "左ひざ", "右ひざ", "左足首", "右足首"])
-    const legsKeyed = keys.some((k) => legSet.has(k.jp))
-    const stageUrl = (typeof args.stageUrl === "string" && args.stageUrl.trim() ? args.stageUrl.trim() : "http://127.0.0.1:4000").replace(/\/+$/, "")
-
-    let stagePushResult: unknown
-    try {
-      const pushRes = await fetch(`${stageUrl}/api/stage-push`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          vmdBase64: Buffer.from(vmdBytes).toString("base64"),
-          baseRotated,
-          legsKeyed,
-          title: typeof args.title === "string" ? args.title : path.basename(absPath),
-        }),
-      })
-      stagePushResult = pushRes.ok
-        ? await pushRes.json()
-        : { ok: false, status: pushRes.status, error: await pushRes.text().catch(() => "") }
-    } catch (e) {
-      stagePushResult = {
-        ok: false,
-        error: `Stage server unreachable at ${stageUrl} (${e instanceof Error ? e.message : String(e)})`,
-      }
-    }
-
-    return {
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify(
-            {
-              ok: true,
-              vmdPath: absPath,
-              vmdBytes: vmdBytes.length,
-              durationSec,
-              baseRotated,
-              legsKeyed,
-              criticSummary: critic?.summary,
-              groundContact: groundSummaryOf(bones, vmdBytes),
-              stagePush: stagePushResult,
-            },
-            null,
-            2
-          ),
-        },
-      ],
-    }
   }
 
   if (name === "inspect_duo") {
@@ -2144,7 +1986,7 @@ function buildIntentCriticContext(
     const userPath = typeof args.filepath === "string" && args.filepath.trim() ? args.filepath.trim() : ""
     const absPath = userPath
       ? path.resolve(ROOT_DIR, userPath)
-      : path.join(os.tmpdir(), `popo-blender-vp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.png`)
+      : path.join(os.tmpdir(), `kinema-blender-vp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.png`)
     fs.mkdirSync(path.dirname(absPath), { recursive: true })
 
     try {
@@ -2239,7 +2081,7 @@ rl.on("line", async (line) => {
         result: {
           protocolVersion: "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "popo-mmd", version: "0.1.0" },
+          serverInfo: { name: "kinemammd", version: "0.1.0" },
         },
       })
       return

@@ -189,7 +189,7 @@ if arm.animation_data and arm.animation_data.action:
         fc.update()
 
 if mesh is not None:
-    mod = mesh.modifiers.get("PoPo_CorrectiveSmooth") or mesh.modifiers.new("PoPo_CorrectiveSmooth", "CORRECTIVE_SMOOTH")
+    mod = mesh.modifiers.get("Kinema_CorrectiveSmooth") or mesh.modifiers.new("Kinema_CorrectiveSmooth", "CORRECTIVE_SMOOTH")
     mod.factor = 0.5
     mod.iterations = 5
     mod.smooth_type = "LENGTH_WEIGHTED"
@@ -245,12 +245,12 @@ async function runScene(
   }
 }
 
-await runScene("kafka-yoga", KAFKA_PMX, "kafka_yoga_pants", YOGA_FLOW, [
+await runScene("topaz-yoga", TOPAZ_PMX, "topaz_full_smooth", YOGA_FLOW, [
   { frame: 45, name: "downward_dog" },
   { frame: 99, name: "cobra" },
 ])
 
-await runScene("kafka-kick", KAFKA_PMX, "kafka_yoga_pants", MARTIAL_KICK_AND_TREE, [
+await runScene("topaz-kick", TOPAZ_PMX, "topaz_full_smooth", MARTIAL_KICK_AND_TREE, [
   { frame: 22, name: "high_side_kick" },
   { frame: 63, name: "tree_pose" },
 ])
@@ -260,4 +260,10 @@ await runScene("topaz-pushups", TOPAZ_PMX, "topaz_full_smooth", PUSHUPS, [
   { frame: 54, name: "pushup_top" },
 ])
 
-console.log("\nPHASE 3 BLENDER CAPTURE COMPLETE")
+fs.mkdirSync(path.resolve("docs/images"), { recursive: true })
+fs.copyFileSync(path.resolve(".tmp/diag-topaz-yoga-f45.png"), path.resolve("docs/images/topaz-yoga-dog.png"))
+fs.copyFileSync(path.resolve(".tmp/diag-topaz-kick-f22.png"), path.resolve("docs/images/topaz-high-side-kick.png"))
+fs.copyFileSync(path.resolve(".tmp/diag-topaz-pushups-f27.png"), path.resolve("docs/images/topaz-pushup.png"))
+fs.copyFileSync(path.resolve(".tmp/diag-topaz-kick-f63.png"), path.resolve("docs/images/topaz-tree-pose.png"))
+
+console.log("\nPHASE 3 BLENDER CAPTURE COMPLETE (Topaz showcase exported to docs/images/)")

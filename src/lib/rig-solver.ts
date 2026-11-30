@@ -1177,7 +1177,11 @@ export function solveMotionIntent(
             qFootBaseWorld = rotYawLeft(kickYawDeg)
           }
         }
-        const qFlatLocal = qMul(qConj(qShinWorld), qFootBaseWorld)
+        const followShinW = (loco && !footGoal.hasExplicitIntent)
+          ? (side === "l" ? loco.ankleShinFollowL : loco.ankleShinFollowR)
+          : 0
+        const qFootRefWorld = followShinW > 1e-4 ? qSlerp(qFootBaseWorld, qShinWorld, followShinW) : qFootBaseWorld
+        const qFlatLocal = qMul(qConj(qShinWorld), qFootRefWorld)
         const anklePitchDeg = footGoal.footPitchDeg
         localRots.set(
           leg.ankleJp,

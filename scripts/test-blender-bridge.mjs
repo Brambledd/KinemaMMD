@@ -76,7 +76,7 @@ const mockBlender = net.createServer((socket) => {
 await new Promise((resolve) => mockBlender.listen(0, "127.0.0.1", resolve))
 const mockPort = mockBlender.address().port
 
-const child = spawn(process.execPath, [path.join(root, "src/mcp/popo-mcp-server.ts")], {
+const child = spawn(process.execPath, [path.join(root, "src/mcp/mmd-mcp-server.ts")], {
   cwd: root,
   stdio: ["pipe", "pipe", "pipe"],
 })

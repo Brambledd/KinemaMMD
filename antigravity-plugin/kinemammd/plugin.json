@@ -1,0 +1,10 @@
+{
+  "name": "kinemammd",
+  "displayName": "KinemaMMD Workbench",
+  "description": "Semantic-Kinematic MMD/PMX motion pipeline: automatic PMX Rig Profile re-modeling (multi-slice elliptical hulls, mesh-snapped surface anchors, 6-DOF palm basis, open-eye morph channels), continuous 30fps multi-contact solver (compile_motion_intent), per-frame kinematic/grounding gate, duo choreography, and Blender mmd_tools 4-view diagnostic loop.",
+  "suggestedPrompts": [
+    "用 compile_motion_intent 为 topaz 生成一段害羞摸脸、左手叉腰再开心挥手的流畅动作，并导进 Blender 预览",
+    "用 compile_motion_intent 为 topaz 编排一段下犬式到眼镜蛇式的瑜伽流动作，并渲染 4 视角诊断图检查贴地与脊柱弧度",
+    "分别给 topaz 和 caelus 生成同一套 MotionIntent 动作，对比贴地与穿模门禁"
+  ]
+}

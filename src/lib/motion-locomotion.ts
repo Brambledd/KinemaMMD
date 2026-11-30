@@ -49,6 +49,9 @@ export interface LocomotionFrame {
   /** Foot pitch in degrees (+toe up heel-strike, -toe down plantarflex) */
   anklePitchL: number
   anklePitchR: number
+  /** Blending weight [0..1] for ankle orientation: 0 = level with ground plane (stance), 1 = follow trailing shin (mid-air swing) */
+  ankleShinFollowL: number
+  ankleShinFollowR: number
   /** Forefoot toe bend in degrees (+curl upward during push-off) */
   toePitchL: number
   toePitchR: number
@@ -301,7 +304,7 @@ export function solveLocomotionTrack(
   }
 
   // Pass 4: Biomechanical FK Swing + World-Pinned Stance Foot Track (Zero Skate + Real 112° Heel Kick!)
-  type FootSample = { wx: number; wy: number; wz: number; ankleDeg: number; toeDeg: number }
+  type FootSample = { wx: number; wy: number; wz: number; ankleDeg: number; toeDeg: number; shinFollow: number }
   const solveWorldFootTrack = (sideSign: number, uOffset: number): FootSample[] => {
     const res: FootSample[] = []
     let [pinX, pinZ] = restFootWorld(0, sideSign)
@@ -363,7 +366,7 @@ export function solveLocomotionTrack(
           toeDeg = 32 * recFade * shootT
         }
         pinX = wx; pinZ = wz
-        res.push({ wx, wy, wz, ankleDeg, toeDeg })
+        res.push({ wx, wy, wz, ankleDeg, toeDeg, shinFollow: 0 })
         continue
       }
 
@@ -375,7 +378,7 @@ export function solveLocomotionTrack(
           const [rx, rz] = restFootWorld(0, sideSign)
           pinX = rx; pinZ = rz
         }
-        res.push({ wx: pinX, wy: 0, wz: pinZ, ankleDeg: 0, toeDeg: 0 })
+        res.push({ wx: pinX, wy: 0, wz: pinZ, ankleDeg: 0, toeDeg: 0, shinFollow: 0 })
         prevStance = true
         continue
       }
@@ -415,7 +418,7 @@ export function solveLocomotionTrack(
           ? 10 * (1 - stanceT / 0.35) * amp
           : -30 * smooth01((stanceT - 0.35) / 0.65) * amp
         const toeDeg = stanceT > 0.35 ? 36 * smooth01((stanceT - 0.35) / 0.65) * amp : 0
-        res.push({ wx: pinX, wy: 0, wz: pinZ, ankleDeg, toeDeg })
+        res.push({ wx: pinX, wy: 0, wz: pinZ, ankleDeg, toeDeg, shinFollow: 0 })
       } else {
         // SWING PHASE:
         // Horizontal path arcs cleanly from takeoff -> landing while vertical lift & fore-aft kick
@@ -430,8 +433,10 @@ export function solveLocomotionTrack(
         // tapered cleanly to 0 at swing start/end so takeoff & touchdown are 100% continuous!
         const endTaper = Math.sin(sU * Math.PI)
         const wy = Math.max(0, fkSample.liftY * (0.25 + 0.75 * endTaper))
+        // In mid-air swing (especially trailing heel-kick), ankle follows shin rather than staying locked horizontal to ground!
+        const shinFollow = smooth01(Math.min(1, sU / 0.16)) * smooth01(Math.min(1, (1 - sU) / 0.22)) * 0.90
         pinX = wx; pinZ = wz
-        res.push({ wx, wy, wz, ankleDeg: fkSample.ankleDeg, toeDeg: fkSample.toeDeg })
+        res.push({ wx, wy, wz, ankleDeg: fkSample.ankleDeg, toeDeg: fkSample.toeDeg, shinFollow })
       }
     }
     return res
@@ -468,10 +473,13 @@ export function solveLocomotionTrack(
       const [lx, lz] = worldDeltaToLocalOffset(sample.wx - rp.x, sample.wz - rp.z, rp.yawDeg)
       const restLocalX = sideSign * 0.88
       let ly = sample.wy
-      // Exact sole-pivot lift compensation so toes NEVER dip below ground y=0!
+      // Exact sole-pivot lift compensation so downward toes NEVER dip below ground y=0!
       const rad = sample.ankleDeg * DEG
       if (rad < 0) ly += 1.48 * Math.sin(-rad)
       else if (rad > 0) ly += 0.35 * Math.sin(rad)
+      if (sample.shinFollow > 0.05) {
+        ly = Math.max(ly, 1.55 * sample.shinFollow)
+      }
       return [lx - restLocalX, ly, lz]
     }
 
@@ -556,6 +564,8 @@ export function solveLocomotionTrack(
       footOffsetR,
       anklePitchL: fL.ankleDeg,
       anklePitchR: fR.ankleDeg,
+      ankleShinFollowL: fL.shinFollow,
+      ankleShinFollowR: fR.shinFollow,
       toePitchL: fL.toeDeg,
       toePitchR: fR.toeDeg,
       armSwingL: blendArm(rArmL, brkArmL, recArmL),

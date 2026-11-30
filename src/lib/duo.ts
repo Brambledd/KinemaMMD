@@ -2,7 +2,7 @@
  * duo.ts — Two-person (duo) world-space FK transform, coordinate conversion,
  * and cross-actor collision / contact distance analysis.
  *
- * Coordinate contract (matches MMD / PoPo renderer AND Blender mmd_tools):
+ * Coordinate contract (matches MMD / KinemaMMD renderer AND Blender mmd_tools):
  *   - MMD local space: +X = character left, +Y = up, -Z = forward (toward camera)
  *   - Placement `yawDeg`: 0 = facing -Z, +90 = facing +X (viewer right),
  *     -90 = facing -X (viewer left), 180 = facing +Z.

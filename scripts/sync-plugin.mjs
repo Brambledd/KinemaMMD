@@ -3,15 +3,15 @@ import os from "node:os"
 import path from "node:path"
 
 const rootDir = process.cwd()
-const pluginDst = path.join(os.homedir(), ".gemini", "config", "plugins", "popo-mmd")
+const pluginDst = path.join(os.homedir(), ".gemini", "config", "plugins", "kinemammd")
 
 const pairs = [
   [
-    path.join(rootDir, ".agents", "skills", "popo-blender-mmd", "SKILL.md"),
-    path.join(pluginDst, "skills", "popo-blender-mmd", "SKILL.md"),
+    path.join(rootDir, ".agents", "skills", "kinema-blender-mmd", "SKILL.md"),
+    path.join(pluginDst, "skills", "kinema-blender-mmd", "SKILL.md"),
   ],
   [
-    path.join(rootDir, "antigravity-plugin", "popo-mmd", "plugin.json"),
+    path.join(rootDir, "antigravity-plugin", "kinemammd", "plugin.json"),
     path.join(pluginDst, "plugin.json"),
   ],
 ]

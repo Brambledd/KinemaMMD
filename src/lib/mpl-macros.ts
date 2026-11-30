@@ -1,7 +1,7 @@
 /**
- * mpl-macros.ts — PoPo MPL 宏展开器（编译前 desugar 成标准 MPL，wasm 编译器零改动）
+ * mpl-macros.ts — MPL 宏展开器（编译前 desugar 成标准 MPL，wasm 编译器零改动）
  *
- * 支持的编辑态糖语法（只出现在 PoPo 生成/编辑层，导出前一律展开）：
+ * 支持的编辑态糖语法（在编译导出前展开）：
  *   #repeat 4 { 0: a; 0.6: b; }      // 动画语句循环，按周期最大时间戳平移
  *   #speed 1.5 { 0: a; 0.6: b; }     // 时间戳 ÷1.5
  *   #hold 2 { 0: a; 0.6: b; }        // 末帧姿势保持 +2s
