@@ -86,6 +86,7 @@ function scanPublicModels(): ResolvedModelEntry[] {
 
   for (const m of AVAILABLE_MODELS) {
     const abs = path.resolve(PUBLIC_DIR, m.url.replace(/^\/+/, ""))
+    if (!fs.existsSync(abs)) continue
     knownByPath.set(abs.toLowerCase(), { ...m, pmxPath: abs })
     seenIds.add(m.id)
     result.push({ ...m, pmxPath: abs })
@@ -134,6 +135,12 @@ function resolveModelEntry(modelId?: string, pmxPath?: string): ResolvedModelEnt
   const all = scanPublicModels()
   if (typeof modelId === "string" && modelId.length > 0 && !modelId.trim()) {
     throw new Error(`Invalid blank modelId. Available models: ${all.map((m) => m.id).join(", ")}`)
+  }
+  if (all.length === 0) {
+    throw new Error(
+      `No .pmx models found under ${path.join(PUBLIC_DIR, "models")}. ` +
+        `Either place your character folder into public/models/<id>/ or run "npm run init-model -- <path/to/model.pmx> --import", or pass "pmxPath" directly.`,
+    )
   }
   const id = (modelId || "topaz").trim()
   const found = all.find((m) => m.id === id || m.label === id)

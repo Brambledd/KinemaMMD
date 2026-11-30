@@ -106,7 +106,25 @@ npm run mcp
 
 可在支持 MCP 的编辑器或 Agent 中接入（配置模板见 [antigravity-plugin/kinemammd/mcp_config.example.json](antigravity-plugin/kinemammd/mcp_config.example.json)）。
 
-### 2. `MotionIntent` 多支点编排示例
+### 2. 初始化并适配你自己的 `.pmx` 模型（私有资产不入库）
+
+本仓库**不包含任何第三方 `.pmx` 角色模型或贴图资产**（[`.gitignore`](.gitignore) 已忽略 `/public/models/`、`*.pmx`、`*.pmd` 与 `*.rig-profile.json`）。拿到仓库后，只需一行命令即可把任意本地 MMD 模型适配进工作区：
+
+```bash
+# 方式 A（推荐）：复制整套模型目录（含贴图）到受 .gitignore 保护的 public/models/<id>/ 并完成体检与建模
+npm run init-model -- "D:/Models/MyChar/model.pmx" --import --id mychar
+
+# 方式 B：不复制文件，原地校验骨骼/表情/锚点并生成 <id>.rig-profile.json（随后直接传 pmxPath 调用）
+npm run init-model -- "D:/Models/MyChar/model.pmx"
+```
+
+`init-model`（[scripts/init-model.ts](scripts/init-model.ts)）会自动完成 4 件事：
+1. 检查 15 根核心人形骨骼（`センター`, `上半身`, `頭`, 双臂/腿 IK 链）与 9 根平滑扩展骨（`腰`, `グルーブ`, `腕捩`, `手捩`, `つま先`；缺少扩展骨时求解器会自动走降级兼容路径）。
+2. 自动抽取多切片椭圆防撞包络、网格吸附锚点与面部 Morph 映射，生成 `<id>.rig-profile.json` 缓存。
+3. 运行一次 37 帧的实时运动学与贴地自检（Smoke Test）确认该模型可直接出片。
+4. 完成后即可在 MCP 工具中用 `"modelId": "mychar"`（或省略 `modelId`，自动选用本地第一个模型）直接编排动作。
+
+### 3. `MotionIntent` 多支点编排示例
 
 ```json
 {

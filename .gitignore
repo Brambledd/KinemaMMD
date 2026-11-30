@@ -52,6 +52,7 @@ next-env.d.ts
 /public/models/
 *.pmx
 *.pmd
+*.rig-profile.json
 
 # local scratch & verification outputs
 /.tmp/

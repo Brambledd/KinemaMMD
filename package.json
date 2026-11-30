@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "mcp": "node src/mcp/mmd-mcp-server.ts",
+    "init-model": "node scripts/init-model.ts",
     "typecheck": "tsc --noEmit",
     "test:rig": "node scripts/test-rig-stress.ts",
     "test:duo": "node scripts/test-duo.mjs",
