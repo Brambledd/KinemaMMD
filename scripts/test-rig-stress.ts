@@ -52,6 +52,53 @@ const CASES: Array<{ name: string; intent: MotionIntent }> = [
       ],
     },
   },
+  {
+    name: "5_fitts_lma_synergy_auto",
+    intent: {
+      beats: [
+        {
+          synergy: { relaxed_slouch: 0.4 },
+          hand_l: { mode: "rest" },
+          hand_r: { mode: "rest" },
+          face: { warm_smile: 0.35 },
+          hold: "beat",
+        },
+        {
+          duration: "natural",
+          hold: "beat",
+          lma: { weight: -0.3, time: -0.2, space: -0.5, flow: 0.4 },
+          initiate: "hip",
+          synergy: { contrapposto_l: 0.85, bashful_twist: 0.45 },
+          hand_l: { mode: "reach", target: "waist_side_l", arc: "akimbo", grip: "cup:0.5,relax:0.5" },
+          hand_r: { mode: "reach", target: "cheek_r", endEffector: "fingertip", grip: "open:0.4,relax:0.6" },
+          gaze: { target: "camera" },
+          face: { shy: 0.7, smile: 0.5 },
+        },
+        {
+          after: { overlap: 0.25 },
+          duration: "brisk",
+          lma: { weight: -0.6, time: 0.7, space: -0.6, flow: 0.7 },
+          initiate: "chest",
+          synergy: { elated_lift: 0.75, confident_open: 0.4 },
+          hand_l: { mode: "rest" },
+          hand_r: { mode: "reach", target: "wave_r", grip: "open:0.95" },
+          gaze: { target: "camera" },
+          face: { smile: 0.9 },
+          hold: "beat",
+        },
+        {
+          duration: "natural",
+          lma: { weight: 0.3, time: -0.3, space: 0.2, flow: -0.2 },
+          initiate: "eyes",
+          synergy: { contrapposto_r: 0.5 },
+          hand_l: { mode: "rest" },
+          hand_r: { mode: "rest" },
+          gaze: { target: "camera" },
+          face: { warm_smile: 0.4 },
+        },
+      ],
+    },
+  },
 ]
 
 const outDir = path.resolve(".tmp/rig-stress")

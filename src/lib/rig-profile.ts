@@ -720,6 +720,51 @@ export function buildRigProfile(bones: PmxBones, modelId = "unknown"): RigProfil
     anchors["rest_hand_r"]= { boneJp: "下半身", localPos: v3r([-(hipW + 0.45), -2.0, -0.25]), localNormal: [-1, 0, 0] }
   }
 
+  for (const side of ["l", "r"] as const) {
+    const leg = legs[side]
+    const sSign = side === "l" ? 1 : -1
+    const hipLegP = getPos(leg.hipJp)
+    const kneeLegP = getPos(leg.kneeJp)
+    const ankleLegP = getPos(leg.ankleJp)
+    if (hipLegP && kneeLegP) {
+      const seg = vSub(kneeLegP, hipLegP)
+      const thighSlices = boneSlices[leg.hipJp]
+      const midSlice = thighSlices && thighSlices.length >= 2
+        ? thighSlices[Math.floor(thighSlices.length * 0.5)]
+        : undefined
+      const innerR = midSlice ? Math.max(0.45, Math.min(0.95, midSlice.rx)) : 0.65
+      anchors[`inner_thigh_${side}`] = {
+        boneJp: leg.hipJp,
+        localPos: v3r([seg[0] * 0.45 - sSign * (innerR + 0.08), seg[1] * 0.45, seg[2] * 0.45]),
+        localNormal: [-sSign, 0, 0],
+      }
+      anchors[`outer_thigh_${side}`] = {
+        boneJp: leg.hipJp,
+        localPos: v3r([seg[0] * 0.45 + sSign * (innerR + 0.08), seg[1] * 0.45, seg[2] * 0.45]),
+        localNormal: [sSign, 0, 0],
+      }
+    }
+    if (kneeLegP) {
+      anchors[`knee_front_${side}`] = {
+        boneJp: leg.kneeJp,
+        localPos: [0, 0, -0.62],
+        localNormal: [0, 0, -1],
+      }
+      anchors[`knee_outer_${side}`] = {
+        boneJp: leg.kneeJp,
+        localPos: [sSign * 0.58, 0, 0],
+        localNormal: [sSign, 0, 0],
+      }
+    }
+    if (ankleLegP) {
+      anchors[`ankle_${side}`] = {
+        boneJp: leg.ankleJp,
+        localPos: [0, 0, 0],
+        localNormal: [0, 0, -1],
+      }
+    }
+  }
+
   // 7. Mass proxy for CoM balance reasoning
   const massCandidates: MassNode[] = [
     { boneJp: "頭", localOffset: [0, 1.0, 0], massRatio: 0.08 },

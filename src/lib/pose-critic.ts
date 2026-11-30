@@ -322,12 +322,19 @@ export function critiquePoseVmd(
       const t = Number((f / 30).toFixed(2))
       const segIdx = segmentIndexForTime(t, timeline)
 
-      // 1) Ground penetration (center < 0 or terminals < -0.5)
+      const isFloorOrPitched = /\b(floor_contact|pelvis_pitched|foot_kneel)\b/i.test(ctxText)
+      const isLegReach = /\b(foot_reach|kick)\b/i.test(ctxText)
+
+      // 1) Ground penetration (standing: center < 0 or terminals < -0.5; floor/pitched: real pelvis y < 0.7 or terminals < -0.5)
       const gf = groundByFrame.get(f)
       if (gf) {
         const termVals = Object.values(gf.terminals)
         const minTerm = termVals.length > 0 ? Math.min(...termVals) : Infinity
-        if ((gf.centerY != null && gf.centerY < 0) || minTerm < -0.5) {
+        const realPelvisY = at("腰")?.y ?? at("下半身")?.y ?? gf.centerY
+        const centerTooLow = isFloorOrPitched
+          ? (realPelvisY != null && realPelvisY < 0.7)
+          : (gf.centerY != null && gf.centerY < 0)
+        if (centerTooLow || minTerm < -0.5) {
           recordIssue(
             {
               code: "ground_penetration",
@@ -335,7 +342,7 @@ export function critiquePoseVmd(
               frame: f,
               time: t,
               severity: "error",
-              message: `ground penetration at t=${t}s (waist y=${gf.centerY ?? "?"}u, lowest terminal y=${Number.isFinite(minTerm) ? minTerm.toFixed(2) : "?"}u)`,
+              message: `ground penetration at t=${t}s (waist y=${(realPelvisY ?? gf.centerY)?.toFixed(2) ?? "?"}u, lowest terminal y=${Number.isFinite(minTerm) ? minTerm.toFixed(2) : "?"}u)`,
               fixHint:
                 'emit "plant feet;" when bending knees/lowering center, or raise center / reduce center move down values (if lying via base bend backward 90, use center move up 1 instead of move down).',
             },
@@ -345,11 +352,11 @@ export function critiquePoseVmd(
         }
       }
 
-      // 2) Elbow above shoulder when NOT overhead intent
+      // 2) Elbow above shoulder when NOT overhead or floor/pitched intent
       for (const side of ["l", "r"] as const) {
         const shoulder = at(side === "l" ? "左腕" : "右腕")
         const elbow = at(side === "l" ? "左ひじ" : "右ひじ")
-        if (shoulder && elbow && !isOverheadRecent(side)) {
+        if (shoulder && elbow && !isOverheadRecent(side) && !isFloorOrPitched) {
           if (elbow.y > shoulder.y + 0.65) {
             recordIssue({
               code: "elbow_above_shoulder",
@@ -462,6 +469,8 @@ export function critiquePoseVmd(
         ankleR &&
         kneeL &&
         kneeR &&
+        !isFloorOrPitched &&
+        !isLegReach &&
         !/\b(kick|jump|jumping_jack|base\s+bend|base\s+sway|center\s+move\s+up)\b/i.test(ctxText) &&
         !/\b(jumping_jack|jack_idle|jack_out)\b/i.test(ctxRefs)
       ) {
@@ -495,6 +504,18 @@ export function critiquePoseVmd(
           )
           return move < 0.2
         })()
+        const isRunningFlight = (() => {
+          if (!tracks) return false
+          const pickC = (t: number) => {
+            const s = samplePoseTransforms(bones, tracks, t, semantics)?.pos
+            const ci = bones.indexByJp.get("センター")
+            return s && ci != null ? s[ci] : null
+          }
+          const c0 = pickC(Math.max(0, f - 2))
+          const c1 = pickC(f + 2)
+          if (!c0 || !c1) return false
+          return Math.hypot(c1.x - c0.x, c1.z - c0.z) > 0.65
+        })()
         if (quasiStatic && lowY <= 2.3 && highY > 3.8 && highKneeY > 3.2) {
           recordIssue({
             code: "floating_foot",
@@ -506,7 +527,7 @@ export function critiquePoseVmd(
             fixHint:
               'keep crouch legs balanced so both feet/knees stay near ground (e.g. front leg leg_l bend forward 95 + knee_l bend backward 105, back leg leg_r bend forward 35 + knee_r bend backward 120, plus "plant feet;").',
           })
-        } else if (!isSeatedPose && lowY > restAnkleY + 0.9) {
+        } else if (!isSeatedPose && !isRunningFlight && lowY > restAnkleY + 0.9) {
           recordIssue({
             code: "floating_foot",
             segmentIndex: segIdx,
@@ -519,7 +540,7 @@ export function critiquePoseVmd(
           })
         }
       }
-      if (center && head && ankleL && ankleR && center.y > 5.5 && !/\bbase\s+(bend|sway)/i.test(ctxText)) {
+      if (center && head && ankleL && ankleR && center.y > 5.5 && !isFloorOrPitched && !/\bbase\s+(bend|sway)/i.test(ctxText)) {
         const footMidX = (ankleL.x + ankleR.x) / 2
         const footMidZ = (ankleL.z + ankleR.z) / 2
         const overhang = Math.hypot(head.x - footMidX, head.z - footMidZ)

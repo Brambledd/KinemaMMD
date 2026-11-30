@@ -20,33 +20,126 @@ import type { EllipticalSlice, PmxBones } from "./pmx-bones.ts"
 import type { ArmRig, HandGripSpec, Quat, RigProfile, V3 } from "./rig-profile.ts"
 import { serializeVmd, type BoneKey, type ParsedVmd, type PropertyFrame, type VmdCurve } from "./vmd-enhancer.ts"
 import { injectMorphFrames, type MorphKey } from "./vmd-morph.ts"
+import {
+  evalLmaEase,
+  lerpPhaseLeads,
+  solveLmaParams,
+  type EffortStyle,
+  type InitiationSource,
+  type LabanEffort,
+} from "./motion-lma.ts"
+import {
+  computeBodyCom,
+  computeComCounterBalance,
+  evaluateSynergies,
+  type SynergyName,
+  type SynergyWeights,
+} from "./motion-synergies.ts"
+import {
+  resolveTimeline,
+  type CausalAfter,
+  type DurationPreset,
+  type HoldPreset,
+} from "./motion-timing.ts"
+import {
+  solveLocomotionTrack,
+  type GaitMode,
+  type LocomotionBeat,
+} from "./motion-locomotion.ts"
+import {
+  rotAnkleToeUp,
+  rotLimbAbduct,
+  rotLimbSwingForward,
+  rotPitchForward,
+  rotRollLeft,
+  rotRootYaw,
+  rotYawLeft,
+} from "./motion-primitives.ts"
+import {
+  applyPelvisOrientation,
+  blendFootGoals,
+  computeMultiContactBalance,
+  resolveFloorElbowPole,
+  resolveHandFloorGoal,
+  resolvePelvisState,
+  resolveSingleFootBeat,
+  type ElbowPolePreset,
+  type FloorFingersDir,
+  type FootIntent,
+  type FootMode,
+  type KneePolePreset,
+  type PelvisIntent,
+  type ResolvedFootGoal,
+  type SupportContactPoint,
+} from "./motion-contacts.ts"
+
+export type {
+  CausalAfter,
+  DurationPreset,
+  EffortStyle,
+  ElbowPolePreset,
+  FloorFingersDir,
+  FootIntent,
+  FootMode,
+  GaitMode,
+  HoldPreset,
+  InitiationSource,
+  KneePolePreset,
+  LabanEffort,
+  LocomotionBeat,
+  PelvisIntent,
+  SynergyName,
+  SynergyWeights,
+}
 
 // ------------------------------------------------------------------ MotionIntent Schema
 
-export type EffortStyle = "soft" | "snappy" | "bouncy" | "heavy"
-
 export interface HandIntent {
-  /** "rest" = relaxed at side (Neutral Pose), "reach" = IK to semantic anchor or [x,y,z] */
-  mode: "rest" | "reach"
-  /** Semantic anchor name from rig-profile (e.g. "cheek_r", "wave_r", "chest_center") or world [x,y,z] */
-  target?: string | V3
+  /** "rest" = relaxed at side (Neutral Pose), "reach" = IK to semantic anchor or [x,y,z], "floor" = plant palm flat on floor */
+  mode: "rest" | "reach" | "floor"
+  /** Semantic anchor name (e.g. "cheek_r", "wave_r"), world [x,y,z] in MMD units (reach), or floor [xCm,zCm] / [xCm,yCm,zCm] in cm (floor) */
+  target?: string | V3 | [number, number]
   /** Optional offset in cm [right/left(+X=left), up(+Y), back(+Z, -Z=forward)] */
   offsetCm?: V3
   /** Elbow arc preference ("akimbo" = hands-on-hips outward elbow) */
   arc?: "outward" | "inward" | "natural" | "akimbo"
+  /** Explicit elbow bend pole preset or vector (useful for mode="floor": "back_out" | "inward" | "up") */
+  elbowPole?: ElbowPolePreset
   /** Which part of the hand should land on the anchor (auto-defaults to "palm" for surface anchors) */
   endEffector?: "wrist" | "palm" | "fingertip"
   /** Desired palm facing: "surface" (into anchor normal), "camera" (toward -Z), "inward", "down", or "natural" */
   palm?: "surface" | "camera" | "inward" | "down" | "natural"
+  /** For mode="floor": which direction fingers point along ground plane */
+  fingersDir?: FloorFingersDir
   /** Hand grip blend e.g. "relax", "open", "fist", or "open:0.4,relax:0.6" */
   grip?: string
 }
 
 export interface MotionBeat {
-  /** Beat timestamp in seconds */
-  at: number
-  /** Effort/dynamics flavor entering this beat */
+  /** Beat timestamp in seconds (optional — auto-computed via Fitts's Law & causal sequencing when omitted) */
+  at?: number
+  /** Optional relative transition duration in seconds or semantic preset ("snap" | "brisk" | "natural" | "lingering") */
+  duration?: DurationPreset
+  /** Optional apex hold duration after reaching beat ("none" | "beat" | "long" | seconds) */
+  hold?: HoldPreset
+  /** Optional causal sequencing relative to a prior beat with overlap */
+  after?: CausalAfter
+  /** Effort/dynamics flavor entering this beat (legacy shortcut for lma) */
   effort?: EffortStyle
+  /** Laban Movement Analysis 4D effort (weight, time, space, flow in [-1, 1]) */
+  lma?: LabanEffort
+  /** Body part that initiates the movement wave (propagates lead/follow phase offsets) */
+  initiate?: InitiationSource
+  /** Weighted whole-body anatomical motor synergies (0..1) */
+  synergy?: SynergyWeights
+  /** Optional world-space root locomotion & gait (idle | walk | run | brake | recover) */
+  root?: LocomotionBeat
+  /** Optional full 6-DOF pelvis override (heightCm, offsetCm, pitchDeg, rollDeg, yawDeg, contact="floor") */
+  pelvis?: PelvisIntent
+  /** Left foot constraint ("floor" | "reach" | "kneel", custom target in cm or anchor, kneePole, footPitchDeg, toeBendDeg) */
+  foot_l?: FootIntent
+  /** Right foot constraint ("floor" | "reach" | "kneel", custom target in cm or anchor, kneePole, footPitchDeg, toeBendDeg) */
+  foot_r?: FootIntent
   /** If true, motion flows smoothly through this beat (Catmull-Rom) instead of slowing to a stop */
   passThrough?: boolean
   stance?: {
@@ -68,7 +161,7 @@ export interface MotionBeat {
   hand_l?: HandIntent
   hand_r?: HandIntent
   gaze?: {
-    /** "camera" | "left" | "right" | "up" | "down" | "hand_l" | "hand_r" */
+    /** "camera" | "left" | "right" | "up" | "down" | "floor" | "world_front" | "hand_l" | "hand_r" */
     target?: string
     /** Expressive head tilt (roll) in degrees (+tilt left, -tilt right) */
     headTiltDeg?: number
@@ -93,6 +186,8 @@ export interface MotionIntent {
   breathing?: boolean
   /** Auto natural eye blinks (default true) */
   autoBlink?: boolean
+  /** Real-time Center-of-Mass (CoM) pelvis & idle-arm counter-balance via massProxy (default true) */
+  autoBalance?: boolean
   /** Lightweight acceleration-driven secondary spring physics for hair/ribbons/skirts (default true; set false if using native Blender Bullet physics) */
   secondaryPhysics?: boolean
   /** Optional static scene collision capsules (e.g. chairs, tables, walls) in model/world space */
@@ -108,6 +203,8 @@ export interface RigSolveResult {
   decimatedKeyCount: number
   morphKeyCount: number
   solveTimeMs: number
+  resolvedBeats?: Array<MotionBeat & { at: number }>
+  timingWarnings?: string[]
 }
 
 // ------------------------------------------------------------------ Math helpers
@@ -309,23 +406,6 @@ class SecondOrderScalar {
     this.yd += (dt * (x + k3 * xd - this.y - k1 * this.yd)) / k2Stable
     return this.y
   }
-}
-
-const EFFORT_EASE: Record<EffortStyle, (t: number) => number> = {
-  soft:   (t) => t * t * (3 - 2 * t), // smoothstep
-  snappy: (t) => 1 - Math.pow(1 - t, 3), // fast out
-  bouncy: (t) => {
-    const s = t * t * (3 - 2 * t)
-    return s + 0.08 * Math.sin(Math.PI * t) * Math.sin(2 * Math.PI * t)
-  },
-  heavy:  (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2,
-}
-
-const EFFORT_SPRING: Record<EffortStyle, { f: number; z: number; r: number }> = {
-  soft:   { f: 1.8, z: 0.95, r: 0.0 },
-  snappy: { f: 3.4, z: 0.65, r: 1.2 },
-  bouncy: { f: 2.8, z: 0.48, r: 0.6 },
-  heavy:  { f: 1.4, z: 0.85, r: -0.4 },
 }
 
 // ------------------------------------------------------------------ Analytical 2-Bone IK
@@ -669,15 +749,22 @@ export function solveMotionIntent(
   }
   const fps = 30
   const dt = 1 / fps
-  const beats = [...intent.beats].sort((a, b) => a.at - b.at)
-  if (beats.length === 0) throw new Error("MotionIntent must contain at least one beat")
-
-  const durationSec = Math.max(0.5, beats[beats.length - 1].at)
-  const totalFrames = Math.max(1, Math.round(durationSec * fps))
+  if (!intent.beats || intent.beats.length === 0) throw new Error("MotionIntent must contain at least one beat")
 
   const restWorldVec = restWorldPositions(bones)
   const restWorld = new Map<number, V3>()
   restWorldVec.forEach((v, idx) => restWorld.set(idx, [v.x, v.y, v.z]))
+
+  // Causal + Fitts's Law timeline resolution (backward compatible with explicit `at`)
+  const timeline = resolveTimeline(intent.beats, profile, restWorld, bones)
+  const beats = timeline.beats
+
+  const durationSec = Math.max(0.5, beats[beats.length - 1].at)
+  const totalFrames = Math.max(1, Math.round(durationSec * fps))
+
+  const locoTrack = !options?.rootLocalTransform
+    ? solveLocomotionTrack(beats, totalFrames, fps, profile.legs.l.thighLen, profile.legs.l.shinLen)
+    : null
 
   // Helper: sample beat window (prev, a, b, next) at any phase-shifted time!
   const sampleBeats = (timeSec: number) => {
@@ -694,10 +781,9 @@ export function solveMotionIntent(
         const span = Math.max(1e-4, b.at - a.at)
         const rawT = Math.max(0, Math.min(1, (tClamped - a.at) / span))
         const effort: EffortStyle = b.effort ?? "soft"
-        const ease = EFFORT_EASE[effort]
         // Auto-detect rhythmic pass-through (e.g. rapid waving <= 0.65s between beats) or explicit passThrough flag
         const passThrough = Boolean(a.passThrough || b.passThrough || (span <= 0.65 && i > 0 && i < beats.length - 2))
-        const t = passThrough ? rawT : Math.max(0, Math.min(1, ease(rawT)))
+        const t = passThrough ? rawT : evalLmaEase(rawT, effort, b.lma)
         return { prev, a, b, next, rawT, t, span, effort, passThrough }
       }
     }
@@ -730,14 +816,19 @@ export function solveMotionIntent(
 
   // Secondary spring-damper states (for natural follow-through, ripple & bounce)
   const s0 = beats[0]
-  const sprCurl = new SecondOrderScalar(s0.spine?.curl ?? 0)
-  const sprTwist = new SecondOrderScalar(s0.spine?.twist ?? 0)
-  const sprLean = new SecondOrderScalar(s0.spine?.lean ?? 0)
-  const sprHeadTilt = new SecondOrderScalar(s0.gaze?.headTiltDeg ?? 0)
-  const sprHeadPitch = new SecondOrderScalar(s0.gaze?.headPitchDeg ?? 0)
-  const sprHeadYaw = new SecondOrderScalar(0)
+  const s0Syn = evaluateSynergies(s0.synergy)
+  const sprCurl = new SecondOrderScalar((s0.spine?.curl ?? 0) + s0Syn.curl)
+  const sprTwist = new SecondOrderScalar((s0.spine?.twist ?? 0) + s0Syn.twist)
+  const sprLean = new SecondOrderScalar((s0.spine?.lean ?? 0) + s0Syn.lean)
+  const sprHeadTilt = new SecondOrderScalar((s0.gaze?.headTiltDeg ?? 0) + s0Syn.headTiltDeg)
+  const sprHeadPitch = new SecondOrderScalar((s0.gaze?.headPitchDeg ?? 0) + s0Syn.headPitchDeg)
+  const sprHeadYaw = new SecondOrderScalar(s0Syn.headYawDeg)
   const sprPelvisBounce = new SecondOrderScalar(0)
-  const sprWeightLag = new SecondOrderScalar(s0.stance?.weightShift ?? 0)
+  const sprWeightLag = new SecondOrderScalar((s0.stance?.weightShift ?? 0) + s0Syn.weightShift)
+  const sprComX = new SecondOrderScalar(0)
+  const sprComZ = new SecondOrderScalar(0)
+  let prevComErrX = 0
+  let prevComErrZ = 0
 
   // Upgrade D: Wrist 3D velocity springs for authentic inertial drag & wave follow-through
   const wristVelSprings = {
@@ -839,37 +930,81 @@ export function solveMotionIntent(
     }
   }
 
+  const centerBoneIdx = bones.indexByJp.get("センター")
+  const restCenterY = centerBoneIdx != null ? restWorld.get(centerBoneIdx)![1] : 8.0
+  const pelvisPivotJp = bones.indexByJp.has("腰") ? "腰" : bones.indexByJp.has("下半身") ? "下半身" : "センター"
+  const pelvisPivotIdx = bones.indexByJp.get(pelvisPivotJp)
+  const restPelvisPivotY = pelvisPivotIdx != null ? restWorld.get(pelvisPivotIdx)![1] : restCenterY
+
   // ---- Per-frame 30fps continuous solve loop ----
   for (let frame = 0; frame <= totalFrames; frame++) {
     const timeSec = frame * dt
 
-    // Upgrade C: Per-body-layer Lead & Follow timing (eliminates robotic lockstep!)
-    // Eyes (+0.12s) -> Head (+0.06s) -> Pelvis/Stance (+0.04s) -> Spine (0.0s) -> Arms (-0.05s) -> Hand/Grip (-0.09s)
-    const sEye = sampleBeats(phaseTime(timeSec, +0.12))
-    const sHead = sampleBeats(phaseTime(timeSec, +0.06))
-    const sStance = sampleBeats(phaseTime(timeSec, +0.04))
+    // LMA 4D Effort + Initiation Source wave-propagation phase offsets
     const sSpine = sampleBeats(timeSec)
-    const sArm = sampleBeats(phaseTime(timeSec, -0.05, true))
-    const sHand = sampleBeats(phaseTime(timeSec, -0.09, true))
+    const lmaA = solveLmaParams(sSpine.a.effort, sSpine.a.lma, sSpine.a.initiate)
+    const lmaB = solveLmaParams(sSpine.b.effort, sSpine.b.lma, sSpine.b.initiate)
+    const leads = lerpPhaseLeads(lmaA.leads, lmaB.leads, sSpine.t)
+    const sp = {
+      f: lmaA.spring.f + (lmaB.spring.f - lmaA.spring.f) * sSpine.t,
+      z: lmaA.spring.z + (lmaB.spring.z - lmaA.spring.z) * sSpine.t,
+      r: lmaA.spring.r + (lmaB.spring.r - lmaA.spring.r) * sSpine.t,
+    }
+    const lmaBulgeScale = lmaA.bulgeScale + (lmaB.bulgeScale - lmaA.bulgeScale) * sSpine.t
+    const lmaBounceGain = lmaA.bounceGain + (lmaB.bounceGain - lmaA.bounceGain) * sSpine.t
 
-    const sp = EFFORT_SPRING[sSpine.effort]
+    // Per-body-layer Lead & Follow timing driven by initiation source (eliminates robotic lockstep!)
+    const sEye = sampleBeats(phaseTime(timeSec, leads.eye))
+    const sHead = sampleBeats(phaseTime(timeSec, leads.head))
+    const sStance = sampleBeats(phaseTime(timeSec, leads.stance))
+    const sArm = sampleBeats(phaseTime(timeSec, leads.arm, true))
+    const sHand = sampleBeats(phaseTime(timeSec, leads.hand, true))
+
+    // Evaluate anatomical motor synergies per layer (additive coupled posture manifold)
+    const evalSyn = (sample: ReturnType<typeof sampleBeats>) => {
+      const sa = evaluateSynergies(sample.a.synergy)
+      const sb = evaluateSynergies(sample.b.synergy)
+      const t = sample.t
+      const lerp = (x: number, y: number) => x + (y - x) * t
+      return {
+        weightShift: lerp(sa.weightShift, sb.weightShift),
+        squat: lerp(sa.squat, sb.squat),
+        hipYawDeg: lerp(sa.hipYawDeg, sb.hipYawDeg),
+        curl: lerp(sa.curl, sb.curl),
+        twist: lerp(sa.twist, sb.twist),
+        lean: lerp(sa.lean, sb.lean),
+        headTiltDeg: lerp(sa.headTiltDeg, sb.headTiltDeg),
+        headPitchDeg: lerp(sa.headPitchDeg, sb.headPitchDeg),
+        headYawDeg: lerp(sa.headYawDeg, sb.headYawDeg),
+        shoulderLiftDeg: lerp(sa.shoulderLiftDeg, sb.shoulderLiftDeg),
+        shoulderProtractDeg: lerp(sa.shoulderProtractDeg, sb.shoulderProtractDeg),
+        idleArmOutDeg: lerp(sa.idleArmOutDeg, sb.idleArmOutDeg),
+        idleArmBackDeg: lerp(sa.idleArmBackDeg, sb.idleArmBackDeg),
+        idleFingerCurlBias: lerp(sa.idleFingerCurlBias, sb.idleFingerCurlBias),
+        breathScale: lerp(sa.breathScale, sb.breathScale),
+      }
+    }
+    const synStance = evalSyn(sStance)
+    const synSpine = evalSyn(sSpine)
+    const synHead = evalSyn(sHead)
+    const synArm = evalSyn(sArm)
 
     // Continuous living breath + Moving Hold organic micro-drift (eliminates frozen-statue holds!)
-    const breath = intent.breathing !== false ? Math.sin(timeSec * 2 * Math.PI * 0.28) : 0
+    const breath = intent.breathing !== false ? Math.sin(timeSec * 2 * Math.PI * 0.28) * synSpine.breathScale : 0
     const lifeEdge = Math.min(1, timeSec / 0.3, (durationSec - timeSec) / 0.3)
     const livingSway = intent.breathing !== false ? Math.sin(timeSec * 1.45) * 0.032 * lifeEdge : 0
     const livingHeadNod = intent.breathing !== false ? Math.sin(timeSec * 1.65 + 0.7) * 1.1 * lifeEdge : 0
     const livingHeadTilt = intent.breathing !== false ? Math.cos(timeSec * 1.18) * 0.9 * lifeEdge : 0
 
-    // 1. Primary targets evaluated at their anatomical lead/lag phase
-    const weightTarget = evalScalar(sStance, (bt) => bt.stance?.weightShift ?? 0) + livingSway
-    const squatTarget = evalScalar(sStance, (bt) => bt.stance?.squat ?? 0)
-    const hipYawTarget = evalScalar(sStance, (bt) => bt.stance?.hipYawDeg ?? 0)
-    const curlTarget = evalScalar(sSpine, (bt) => bt.spine?.curl ?? 0)
-    const twistTarget = evalScalar(sSpine, (bt) => bt.spine?.twist ?? 0)
-    const leanTarget = evalScalar(sSpine, (bt) => bt.spine?.lean ?? 0)
-    const headTiltTarget = evalScalar(sHead, (bt) => bt.gaze?.headTiltDeg ?? 0) + livingHeadTilt
-    const headPitchTarget = evalScalar(sHead, (bt) => bt.gaze?.headPitchDeg ?? 0) + livingHeadNod
+    // 1. Primary targets evaluated at their anatomical lead/lag phase + synergy coupling
+    const weightTarget = Math.max(-1, Math.min(1, evalScalar(sStance, (bt) => bt.stance?.weightShift ?? 0) + synStance.weightShift)) + livingSway
+    const squatTarget = Math.max(0, Math.min(1, evalScalar(sStance, (bt) => bt.stance?.squat ?? 0) + synStance.squat))
+    const hipYawTarget = evalScalar(sStance, (bt) => bt.stance?.hipYawDeg ?? 0) + synStance.hipYawDeg
+    const curlTarget = evalScalar(sSpine, (bt) => bt.spine?.curl ?? 0) + synSpine.curl
+    const twistTarget = evalScalar(sSpine, (bt) => bt.spine?.twist ?? 0) + synSpine.twist
+    const leanTarget = evalScalar(sSpine, (bt) => bt.spine?.lean ?? 0) + synSpine.lean
+    const headTiltTarget = evalScalar(sHead, (bt) => bt.gaze?.headTiltDeg ?? 0) + synHead.headTiltDeg + livingHeadTilt
+    const headPitchTarget = evalScalar(sHead, (bt) => bt.gaze?.headPitchDeg ?? 0) + synHead.headPitchDeg + livingHeadNod
 
     // 2. Secondary dynamics (natural inertia, ripple & follow-through)
     const curlDyn = sprCurl.step(dt, curlTarget, sp.f * 0.92, sp.z, sp.r)
@@ -878,7 +1013,7 @@ export function solveMotionIntent(
     const headTiltDyn = sprHeadTilt.step(dt, headTiltTarget, sp.f * 0.82, sp.z * 0.9, sp.r)
     const headPitchDyn = sprHeadPitch.step(dt, headPitchTarget, sp.f * 0.82, sp.z * 0.9, sp.r)
     const weightLag = sprWeightLag.step(dt, weightTarget, sp.f * 0.95, sp.z, sp.r * 0.5)
-    // Subtle vertical bounce coupled to weight shifts
+    // Subtle vertical bounce coupled to weight shifts & LMA Weight
     const bounceInput = -Math.abs(weightTarget - weightLag) * 0.45
     const pelvisBounce = sprPelvisBounce.step(dt, bounceInput, sp.f * 1.1, Math.max(0.45, sp.z * 0.8), 0.3)
 
@@ -889,106 +1024,182 @@ export function solveMotionIntent(
       localRots.set(jp, q)
     }
 
-    // Optional dynamic root placement (全ての親) for duo walking/approach
-    const rootDyn = options?.rootLocalTransform?.(frame, timeSec)
-    const qRootDyn = rootDyn ? qFromAxisAngle([0, 1, 0], -rootDyn.yawDeg) : IDENTITY
+    // Optional dynamic root placement (全ての親) for duo walking/approach OR single-actor locomotion
+    const loco = locoTrack?.[frame] ?? null
+    const rootDyn = options?.rootLocalTransform?.(frame, timeSec) ?? (loco ? { pos: loco.rootPos, yawDeg: loco.rootYawDeg } : undefined)
+    const qRootDyn = rootDyn ? rotRootYaw(rootDyn.yawDeg) : IDENTITY
     if (rootDyn && bones.indexByJp.has("全ての親")) {
       localTrans.set("全ての親", rootDyn.pos)
       localRots.set("全ての親", qRootDyn)
     }
 
-    // ---- Layer 1: Pelvis / Center + Elastic Groove + Exact 2-Bone Leg IK (Source-level Grounding) ----
+    // ---- Layer 1: Pelvis / Center (6-DOF) + Elastic Groove + Generalized 2-Bone Leg IK ----
     const grooveJp = profile.softTissue?.grooveJp
-    const centerShiftX = weightTarget * hipSpreadX * 0.78
-    const elasticY = pelvisBounce * 0.35 + breath * 0.03
+    const baseCenterDrop = -(squatTarget * maxSquatDrop) + (loco ? loco.centerYOffset : 0)
+    const pelvisDyn = resolvePelvisState(sStance.a.pelvis, sStance.b.pelvis, sStance.t, restPelvisPivotY, baseCenterDrop)
+    const isMultiContactOrPitched = pelvisDyn.hasExplicitPelvis || Math.abs(pelvisDyn.pitchDeg) > 25 ||
+      (sStance.a.hand_l?.mode === "floor" || sStance.b.hand_l?.mode === "floor" ||
+       sStance.a.hand_r?.mode === "floor" || sStance.b.hand_r?.mode === "floor" ||
+       sStance.a.foot_l != null || sStance.b.foot_l != null ||
+       sStance.a.foot_r != null || sStance.b.foot_r != null)
+    const swayAtten = isMultiContactOrPitched ? 0.15 : 1.0
+    const centerShiftX = weightTarget * hipSpreadX * 0.78 * swayAtten + pelvisDyn.offsetUnits[0]
+    const elasticY = (pelvisBounce * lmaBounceGain + breath * 0.03) * swayAtten + (loco ? loco.centerYOffset : 0)
     // Natural hip hinge: hips shift slightly backward (+Z) when squatting
-    const centerShiftZ = squatTarget * 1.65
-    if (grooveJp && bones.indexByJp.has(grooveJp)) {
-      localTrans.set("センター", [centerShiftX, -(squatTarget * maxSquatDrop), centerShiftZ])
-      localTrans.set(grooveJp, [0, elasticY, 0])
-    } else {
-      localTrans.set("センター", [centerShiftX, -(squatTarget * maxSquatDrop) + elasticY, centerShiftZ])
+    const centerShiftZ = squatTarget * 1.65 + pelvisDyn.offsetUnits[2]
+
+    let centerDeltaY = pelvisDyn.heightUnits != null
+      ? (pelvisDyn.heightUnits - restPelvisPivotY) + pelvisDyn.offsetUnits[1]
+      : (-(squatTarget * maxSquatDrop) + (loco ? loco.centerYOffset : 0) + pelvisDyn.offsetUnits[1])
+    if (pelvisDyn.floorContactW > 0.01) {
+      const floorClampDeltaY = 1.35 - restPelvisPivotY
+      const clampedY = Math.max(centerDeltaY, floorClampDeltaY)
+      centerDeltaY = centerDeltaY + (clampedY - centerDeltaY) * pelvisDyn.floorContactW
     }
 
-    // Subtle contrapposto hip roll when weight shifts to one foot
-    const pelvisRollDeg = -weightLag * 4.5
-    const pelvisPitchDeg = squatTarget * 14
-    const qWaist = qMul(
-      qFromAxisAngle([0, 1, 0], hipYawTarget),
-      qMul(qFromAxisAngle([0, 0, 1], pelvisRollDeg), qFromAxisAngle([1, 0, 0], pelvisPitchDeg)),
-    )
-    if (bones.indexByJp.has("腰")) localRots.set("腰", qWaist)
+    if (grooveJp && bones.indexByJp.has(grooveJp)) {
+      localTrans.set("センター", [centerShiftX, centerDeltaY + (loco && pelvisDyn.heightUnits != null ? 0 : (loco ? loco.centerYOffset : 0)), centerShiftZ])
+      localTrans.set(grooveJp, [0, (pelvisBounce * lmaBounceGain + breath * 0.03) * swayAtten, 0])
+    } else {
+      localTrans.set("センター", [centerShiftX, centerDeltaY + (pelvisDyn.heightUnits == null ? elasticY : 0), centerShiftZ])
+    }
+
+    // Subtle contrapposto hip roll when weight shifts to one foot + explicit 6-DOF pelvis overrides
+    const pelvisRollDeg = -weightLag * 4.5 * swayAtten + (loco ? loco.pelvisRollDeg : 0) + pelvisDyn.rollDeg
+    const pelvisPitchDeg = squatTarget * 14 + pelvisDyn.pitchDeg
+    const pelvisYawDeg = hipYawTarget + (loco ? loco.pelvisYawDeg : 0) + pelvisDyn.yawDeg
+    applyPelvisOrientation(bones, localRots, pelvisYawDeg, pelvisRollDeg, pelvisPitchDeg)
 
     // ---- Layer 2: Spine Spline Synergy + Counter-balance ----
     // Counter-lean upper body slightly against weight shift for authentic contrapposto balance
-    const totalCurlDeg = curlDyn * 38 + squatTarget * 16 + breath * 1.1
-    const totalTwistDeg = twistDyn * 36
-    const totalLeanDeg = leanDyn * 24 - weightLag * 6.5
+    const totalCurlDeg = curlDyn * 38 + squatTarget * 16 + breath * 1.1 + (loco ? loco.torsoPitchDeg : 0)
+    const totalTwistDeg = twistDyn * 36 + (loco ? loco.chestTwistDeg : 0)
+    const totalLeanDeg = leanDyn * 24 - weightLag * 6.5 * swayAtten
 
     for (const link of profile.spineChain) {
       if (link.boneJp === "腰") continue // waist already carries pelvis orientation
       const baseQ = localRots.get(link.boneJp) ?? IDENTITY
-      const qPitch = qFromAxisAngle([1, 0, 0], totalCurlDeg * link.curlWeight)
-      const qYaw = qFromAxisAngle([0, 1, 0], totalTwistDeg * link.twistWeight)
-      const qRoll = qFromAxisAngle([0, 0, 1], totalLeanDeg * link.leanWeight)
+      const qPitch = rotPitchForward(totalCurlDeg * link.curlWeight)
+      const qYaw = rotYawLeft(totalTwistDeg * link.twistWeight)
+      const qRoll = rotRollLeft(totalLeanDeg * link.leanWeight)
       localRots.set(link.boneJp, qMul(baseQ, qMul(qYaw, qMul(qPitch, qRoll))))
     }
 
-    // Snapshot FK for legs & torso
-    let fk = solveFkSnapshot(bones, restWorld, localRots, localTrans)
+    const solvedFootGoals: { l?: ResolvedFootGoal; r?: ResolvedFootGoal } = {}
+    const solvedKneePos: { l?: V3; r?: V3 } = {}
+    const solvedAnklePos: { l?: V3; r?: V3 } = {}
 
-    // Solve both legs with analytical 2-bone IK so feet stay glued to rest floor contact
-    for (const side of ["l", "r"] as const) {
-      const leg = profile.legs[side]
-      const hipIdx = bones.indexByJp.get(leg.hipJp)
-      const kneeIdx = bones.indexByJp.get(leg.kneeJp)
-      const ankleIdx = bones.indexByJp.get(leg.ankleJp)
-      if (hipIdx == null || kneeIdx == null || ankleIdx == null) continue
+    // Reusable analytical 2-bone Leg IK helper (runs in Layer 1 and again after CoM counter-balance)
+    const solveLegsIk = () => {
+      let fkLegs = solveFkSnapshot(bones, restWorld, localRots, localTrans)
+      const rootP = rootDyn ? rootDyn.pos : ([0, 0, 0] as V3)
+      const hasRoot = !!rootDyn
 
-      const hipPos = fk.pos.get(hipIdx)!
-      const hipParentIdx = bones.bones[hipIdx].parent
-      const hipParentRot = hipParentIdx >= 0 ? (fk.rot.get(hipParentIdx) ?? IDENTITY) : IDENTITY
+      // Solve supporting/floor/kneel legs BEFORE "reach" legs so anchor targets (e.g. inner_thigh_l) read updated posture
+      const isReachSide = (sd: "l" | "r") => {
+        const fa = sd === "l" ? sStance.a.foot_l : sStance.a.foot_r
+        const fb = sd === "l" ? sStance.b.foot_l : sStance.b.foot_r
+        return fa?.mode === "reach" || fb?.mode === "reach"
+      }
+      const legOrder: Array<"l" | "r"> = isReachSide("l") && !isReachSide("r") ? ["r", "l"] : ["l", "r"]
 
-      const soleBiasY = Math.abs(leg.restFootMinY) <= 0.25 ? -leg.restFootMinY : 0
-      const walkAmp = walkAmpByFrame[frame] ?? 0
-      const walkSin = Math.sin(walkPhaseByFrame[frame] ?? 0)
-      const stepLiftY = walkAmp > 0.02
-        ? Math.max(0, (side === "l" ? 1 : -1) * walkSin) * walkAmp * 0.52
-        : 0
-      const baseAnkle: V3 = [leg.restAnklePos[0], leg.restAnklePos[1] + soleBiasY + stepLiftY, leg.restAnklePos[2]]
-      const targetAnkle: V3 = rootDyn
-        ? vAdd(qRotate(qRootDyn, baseAnkle), rootDyn.pos)
-        : baseAnkle
-      const basePole: V3 = [side === "l" ? 0.12 : -0.12, 0, -1]
-      const kneePole: V3 = rootDyn ? qRotate(qRootDyn, basePole) : basePole
-      const { K, endPos } = solveTwoBoneMid(hipPos, targetAnkle, leg.thighLen, leg.shinLen, kneePole)
+      for (let li = 0; li < legOrder.length; li++) {
+        const side = legOrder[li]
+        const leg = profile.legs[side]
+        const hipIdx = bones.indexByJp.get(leg.hipJp)
+        const kneeIdx = bones.indexByJp.get(leg.kneeJp)
+        const ankleIdx = bones.indexByJp.get(leg.ankleJp)
+        if (hipIdx == null || kneeIdx == null || ankleIdx == null) continue
 
-      const restHip = restWorld.get(hipIdx)!
-      const restKnee = restWorld.get(kneeIdx)!
-      const restAnkle = restWorld.get(ankleIdx)!
-      const restThighDir = vNorm(vSub(restKnee, restHip))
-      const restShinDir = vNorm(vSub(restAnkle, restKnee))
+        const hipPos = fkLegs.pos.get(hipIdx)!
+        const hipParentIdx = bones.bones[hipIdx].parent
+        const hipParentRot = hipParentIdx >= 0 ? (fkLegs.rot.get(hipParentIdx) ?? IDENTITY) : IDENTITY
 
-      const curThighDir = vNorm(vSub(K, hipPos))
-      const curShinDir = vNorm(vSub(endPos, K))
+        const walkAmp = walkAmpByFrame[frame] ?? 0
+        const walkSin = Math.sin(walkPhaseByFrame[frame] ?? 0)
+        const stepLiftY = walkAmp > 0.02
+          ? Math.max(0, (side === "l" ? 1 : -1) * walkSin) * walkAmp * 0.52
+          : 0
+        const locoOff = loco ? (side === "l" ? loco.footOffsetL : loco.footOffsetR) : ([0, 0, 0] as V3)
+        const defOffset: V3 = [locoOff[0], stepLiftY + locoOff[1], locoOff[2]]
+        const defAnklePitch = loco ? (side === "l" ? loco.anklePitchL : loco.anklePitchR) : 0
+        const defToePitch = loco ? (side === "l" ? loco.toePitchL : loco.toePitchR) : 0
 
-      const restThighAfterRoot = rootDyn ? qRotate(qRootDyn, restThighDir) : restThighDir
-      const qThighWorld = rootDyn
-        ? qMul(qFromTwoVectors(restThighAfterRoot, curThighDir), qRootDyn)
-        : qFromTwoVectors(restThighDir, curThighDir)
-      const qHipLocal = qMul(qConj(hipParentRot), qThighWorld)
-      localRots.set(leg.hipJp, qHipLocal)
+        const footA = side === "l" ? sStance.a.foot_l : sStance.a.foot_r
+        const footB = side === "l" ? sStance.b.foot_l : sStance.b.foot_r
+        const goalA = resolveSingleFootBeat(footA, side, profile, bones, fkLegs, rootP, qRootDyn, hasRoot, defOffset, defAnklePitch, defToePitch)
+        const goalB = resolveSingleFootBeat(footB, side, profile, bones, fkLegs, rootP, qRootDyn, hasRoot, defOffset, defAnklePitch, defToePitch)
+        const footGoal = blendFootGoals(goalA, goalB, sStance.t)
 
-      const shinRestAfterHip = qRotate(qThighWorld, restShinDir)
-      const qKneeDelta = qFromTwoVectors(shinRestAfterHip, curShinDir)
-      // Convert world delta to knee local space (child of thigh)
-      const qKneeLocal = qMul(qConj(qThighWorld), qMul(qKneeDelta, qThighWorld))
-      localRots.set(leg.kneeJp, qKneeLocal)
+        const { K, endPos } = solveTwoBoneMid(hipPos, footGoal.ankleTarget, leg.thighLen, leg.shinLen, footGoal.kneePole)
+        solvedFootGoals[side] = footGoal
+        solvedKneePos[side] = K
+        solvedAnklePos[side] = endPos
 
-      // Keep ankle flat in world space (exact sole grounding, aligned to rootDyn!)
-      const qShinWorld = qMul(qThighWorld, qKneeLocal)
-      localRots.set(leg.ankleJp, rootDyn ? qMul(qConj(qShinWorld), qRootDyn) : qConj(qShinWorld))
+        const restHip = restWorld.get(hipIdx)!
+        const restKnee = restWorld.get(kneeIdx)!
+        const restAnkle = restWorld.get(ankleIdx)!
+        const restThighDir = vNorm(vSub(restKnee, restHip))
+        const restShinDir = vNorm(vSub(restAnkle, restKnee))
+
+        const curThighDir = vNorm(vSub(K, hipPos))
+        const curShinDir = vNorm(vSub(endPos, K))
+
+        let qThighWorld: Quat
+        if (footGoal.explicitPoleRoll || Math.abs(pelvisPitchDeg) > 25 || Math.abs(pelvisRollDeg) > 15) {
+          const poleProj = vSub(footGoal.kneePole, vScale(curThighDir, vDot(footGoal.kneePole, curThighDir)))
+          const kneeFacingW = vLen(poleProj) > 1e-4 ? vNorm(poleProj) : (hasRoot ? qRotate(qRootDyn, [0, 0, -1]) : [0, 0, -1] as V3)
+          const restFrontW = vSub([0, 0, -1], vScale(restThighDir, vDot([0, 0, -1], restThighDir)))
+          qThighWorld = qBasisToBasis(restThighDir, vNorm(restFrontW), curThighDir, kneeFacingW)
+        } else {
+          const restThighAfterRoot = rootDyn ? qRotate(qRootDyn, restThighDir) : restThighDir
+          qThighWorld = rootDyn
+            ? qMul(qFromTwoVectors(restThighAfterRoot, curThighDir), qRootDyn)
+            : qFromTwoVectors(restThighDir, curThighDir)
+        }
+        const qHipLocal = qMul(qConj(hipParentRot), qThighWorld)
+        localRots.set(leg.hipJp, qHipLocal)
+
+        const shinRestAfterHip = qRotate(qThighWorld, restShinDir)
+        const qKneeDelta = qFromTwoVectors(shinRestAfterHip, curShinDir)
+        // Convert world delta to knee local space (child of thigh)
+        const qKneeLocal = qMul(qConj(qThighWorld), qMul(qKneeDelta, qThighWorld))
+        localRots.set(leg.kneeJp, qKneeLocal)
+
+        // Keep ankle flat in world space (or aligned with raised kick direction for sideways high kicks) + pitch
+        const qShinWorld = qMul(qThighWorld, qKneeLocal)
+        let qFootBaseWorld: Quat = rootDyn ? qRootDyn : IDENTITY
+        if (footGoal.mode === "reach" && (Math.abs(endPos[0] - hipPos[0]) > 1.2 || endPos[1] > hipPos[1] * 0.65)) {
+          const rayX = endPos[0] - hipPos[0]
+          const rayZ = endPos[2] - hipPos[2]
+          if (Math.hypot(rayX, rayZ) > 0.6) {
+            const kickYawDeg = (Math.atan2(rayX, -rayZ) * 180) / Math.PI
+            qFootBaseWorld = rotYawLeft(kickYawDeg)
+          }
+        }
+        const qFlatLocal = qMul(qConj(qShinWorld), qFootBaseWorld)
+        const anklePitchDeg = footGoal.footPitchDeg
+        localRots.set(
+          leg.ankleJp,
+          Math.abs(anklePitchDeg) > 0.1 ? qMul(qFlatLocal, rotAnkleToeUp(anklePitchDeg)) : qFlatLocal,
+        )
+        // Drive forefoot toe joint (左つま先 / 右つま先) during sprint push-off, brake stance, planks, push-ups, or kneel
+        if (loco || footGoal.hasExplicitIntent) {
+          const toeJp = side === "l" ? "左つま先" : "右つま先"
+          const toeDeg = footGoal.toeBendDeg
+          if (bones.indexByJp.has(toeJp)) {
+            localRots.set(toeJp, Math.abs(toeDeg) > 0.1 ? rotAnkleToeUp(toeDeg) : IDENTITY)
+          }
+        }
+
+        if (li === 0 && isReachSide(legOrder[1])) {
+          fkLegs = solveFkSnapshot(bones, restWorld, localRots, localTrans)
+        }
+      }
+      return solveFkSnapshot(bones, restWorld, localRots, localTrans)
     }
+
+    let fk = solveLegsIk()
 
     // ---- Layer 3: Gaze (Head + Eyes) — leads torso (Upgrade C) and runs BEFORE Hands so face anchors stay exact! ----
     if (bones.indexByJp.has("頭")) {
@@ -1001,9 +1212,12 @@ export function solveMotionIntent(
       const gazePitchBiasOf = (gt: string | undefined) => {
         if (gt === "up") return -14
         if (gt === "down") return 16
+        if (gt === "floor") return pelvisPitchDeg > 25 ? Math.max(0, 90 - pelvisPitchDeg - totalCurlDeg * 0.5) * 0.25 : 22
+        if (gt === "world_front" && pelvisPitchDeg > 25) return -Math.min(48, pelvisPitchDeg * 0.52)
+        if (gt === "camera" && pelvisPitchDeg > 35) return -Math.min(42, (pelvisPitchDeg - 20) * 0.48)
         return 0
       }
-      let headYawTarget = gazeYawOf(sHead.a.gaze?.target) + (gazeYawOf(sHead.b.gaze?.target) - gazeYawOf(sHead.a.gaze?.target)) * sHead.t
+      let headYawTarget = gazeYawOf(sHead.a.gaze?.target) + (gazeYawOf(sHead.b.gaze?.target) - gazeYawOf(sHead.a.gaze?.target)) * sHead.t + synHead.headYawDeg
       let headPitchBias = gazePitchBiasOf(sHead.a.gaze?.target) + (gazePitchBiasOf(sHead.b.gaze?.target) - gazePitchBiasOf(sHead.a.gaze?.target)) * sHead.t
       if (options?.overrideGaze) {
         const headIdx = bones.indexByJp.get("頭")
@@ -1017,8 +1231,8 @@ export function solveMotionIntent(
       const headYawDyn = sprHeadYaw.step(dt, headYawTarget, sp.f * 0.9, sp.z * 0.9, sp.r)
 
       const qHead = qMul(
-        qFromAxisAngle([0, 1, 0], headYawDyn),
-        qMul(qFromAxisAngle([1, 0, 0], headPitchDyn + headPitchBias), qFromAxisAngle([0, 0, 1], headTiltDyn)),
+        rotYawLeft(headYawDyn),
+        qMul(rotPitchForward(headPitchDyn + headPitchBias), rotRollLeft(headTiltDyn)),
       )
       localRots.set("頭", qHead)
 
@@ -1026,7 +1240,7 @@ export function solveMotionIntent(
       if (bones.indexByJp.has("両目")) {
         const eyeYaw = gazeYawOf(sEye.a.gaze?.target) + (gazeYawOf(sEye.b.gaze?.target) - gazeYawOf(sEye.a.gaze?.target)) * sEye.t
         const eyePitch = gazePitchBiasOf(sEye.a.gaze?.target) + (gazePitchBiasOf(sEye.b.gaze?.target) - gazePitchBiasOf(sEye.a.gaze?.target)) * sEye.t
-        localRots.set("両目", qMul(qFromAxisAngle([0, 1, 0], eyeYaw * 0.35), qFromAxisAngle([1, 0, 0], eyePitch * 0.25)))
+        localRots.set("両目", qMul(rotYawLeft(eyeYaw * 0.35), rotPitchForward(eyePitch * 0.25)))
       }
     }
 
@@ -1070,8 +1284,19 @@ export function solveMotionIntent(
     const FACE_ANCHORS = new Set(["cheek_l", "cheek_r", "mouth", "chin", "forehead"])
     const WAIST_ANCHORS = new Set(["waist_side_l", "waist_side_r", "hip_side_l", "hip_side_r"])
 
-    // Helper: compute desired palm normal & finger direction for a surface/air contact
-    const computeHandFrameHint = (palmMode: string, anchorNormal: V3, targetName: string, sSign: number): { palmN: V3; fingerDir: V3 } => {
+    const solvedFloorHands: Array<{ pos: V3; weight: number }> = []
+
+    // Helper: compute desired palm normal & finger direction for a surface/air/floor contact
+    const computeHandFrameHint = (
+      palmMode: string,
+      anchorNormal: V3,
+      targetName: string,
+      sSign: number,
+      floorGoal?: ReturnType<typeof resolveHandFloorGoal>,
+    ): { palmN: V3; fingerDir: V3 } => {
+      if (palmMode === "floor" && floorGoal) {
+        return { palmN: floorGoal.palmNormal, fingerDir: floorGoal.fingerDir }
+      }
       let palmN: V3 = [0, -1, 0]
       let hint: V3 = [0, 1, 0]
       if (palmMode === "surface") {
@@ -1108,6 +1333,8 @@ export function solveMotionIntent(
       arc: string
       targetName: string
       palmMode: string
+      floorGoal?: ReturnType<typeof resolveHandFloorGoal>
+      elbowPolePreset?: ElbowPolePreset
     } => {
       const arm = profile.arms[side]
       const palmLen = arm.palmLen ?? 0.85
@@ -1137,6 +1364,32 @@ export function solveMotionIntent(
         }
       }
 
+      if (intentHand && intentHand.mode === "floor") {
+        const rootP = rootDyn ? rootDyn.pos : ([0, 0, 0] as V3)
+        const floorGoal = resolveHandFloorGoal(
+          intentHand.target,
+          intentHand.offsetCm,
+          intentHand.fingersDir,
+          intentHand.elbowPole,
+          side,
+          palmLen,
+          rootP,
+          qRootDyn,
+          !!rootDyn,
+        )
+        return {
+          active: true,
+          pos: floorGoal.pos,
+          surfacePos: floorGoal.surfacePos,
+          normal: floorGoal.normal,
+          arc: intentHand.arc ?? "natural",
+          targetName: "floor",
+          palmMode: "floor",
+          floorGoal,
+          elbowPolePreset: intentHand.elbowPole ?? "back_out",
+        }
+      }
+
       if (!intentHand || intentHand.mode === "rest" || !intentHand.target) {
         const wIdx = bones.indexByJp.get(side === "l" ? "左手首" : "右手首")
         const wp = wIdx != null ? fk.pos.get(wIdx)! : [0, 12, 0] as V3
@@ -1148,7 +1401,10 @@ export function solveMotionIntent(
       let targetName = ""
       let palmMode = intentHand.palm ?? "natural"
       if (Array.isArray(intentHand.target)) {
-        const tgt = rootDyn ? vAdd(qRotate(qRootDyn, intentHand.target), rootDyn.pos) : intentHand.target
+        const rawTgt: V3 = intentHand.target.length >= 3
+          ? [intentHand.target[0], intentHand.target[1], intentHand.target[2] ?? 0]
+          : [intentHand.target[0], 0, intentHand.target[1]]
+        const tgt = rootDyn ? vAdd(qRotate(qRootDyn, rawTgt), rootDyn.pos) : rawTgt
         basePos = tgt
         surfacePos = tgt
       } else {
@@ -1193,6 +1449,7 @@ export function solveMotionIntent(
         arc: intentHand.arc ?? (WAIST_ANCHORS.has(targetName) ? "akimbo" : "natural"),
         targetName,
         palmMode,
+        elbowPolePreset: intentHand.elbowPole,
       }
     }
 
@@ -1201,6 +1458,9 @@ export function solveMotionIntent(
     const solvedArmObstacles: WorldHull[] = [] // enables Arm-L <-> Arm-R mutual collision!
 
     const computePoleFor = (res: ReturnType<typeof resolveHandTarget>, armPosRef: V3, sSign: number): V3 => {
+      if (res.palmMode === "floor" || res.elbowPolePreset) {
+        return resolveFloorElbowPole(res.elbowPolePreset, sSign, qRootDyn, !!rootDyn)
+      }
       let basePole: V3
       if (!res.active) basePole = vNorm([sSign * 0.32, -1.0, 0.25])
       else if (res.arc === "akimbo") basePole = vNorm([sSign * 1.15, -0.15, 0.38])
@@ -1230,7 +1490,10 @@ export function solveMotionIntent(
       const tHand = sHand.t
       const sSign = side === "l" ? 1 : -1
       const pPrefix = side === "l" ? "左" : "右"
-      const breathShoulder = qFromAxisAngle([0, 0, 1], sSign * breath * 0.9)
+      const breathShoulder = qMul(
+        qFromAxisAngle([0, 0, 1], sSign * (breath * 0.9 + synArm.shoulderLiftDeg)),
+        qFromAxisAngle([0, 1, 0], sSign * synArm.shoulderProtractDeg),
+      )
       localRots.set(arm.shoulderJp, breathShoulder)
 
       // Continuous scalar weights (ZERO hard boolean flips at beat boundaries!)
@@ -1241,19 +1504,26 @@ export function solveMotionIntent(
       const isWaistB = resB.active && WAIST_ANCHORS.has(resB.targetName) ? 1 : 0
       const faceContactW = isFaceA + (isFaceB - isFaceA) * tArm
       const waistContactW = isWaistA + (isWaistB - isWaistA) * tArm
-      const contactW = Math.max(faceContactW, waistContactW)
+      const isFloorHandA = resA.active && resA.palmMode === "floor" ? 1 : 0
+      const isFloorHandB = resB.active && resB.palmMode === "floor" ? 1 : 0
+      const floorHandContactW = isFloorHandA + (isFloorHandB - isFloorHandA) * tArm
+      const contactW = Math.max(faceContactW, waistContactW, floorHandContactW)
 
       // Hand grip sampled at lagging hand phase (Upgrade C: wrist/fingers settle after arm!)
       const hGripA = pickHand(sHand.a)
       const hGripB = pickHand(sHand.b)
-      const gA0 = parseGripSpec(hGripA?.grip, profile)
-      const gB0 = parseGripSpec(hGripB?.grip, profile)
+      const gripNameA = hGripA?.grip ?? (hGripA?.mode === "floor" ? "open" : undefined)
+      const gripNameB = hGripB?.grip ?? (hGripB?.mode === "floor" ? "open" : undefined)
+      const gA0 = parseGripSpec(gripNameA, profile)
+      const gB0 = parseGripSpec(gripNameB, profile)
+      const idleBias = synArm.idleFingerCurlBias * (1 - activeW)
+      const cCurl = (v: number) => Math.max(0.02, Math.min(0.95, v))
       let gCur: HandGripSpec = {
-        thumbCurl: gA0.thumbCurl + (gB0.thumbCurl - gA0.thumbCurl) * tHand,
-        indexCurl: gA0.indexCurl + (gB0.indexCurl - gA0.indexCurl) * tHand,
-        middleCurl: gA0.middleCurl + (gB0.middleCurl - gA0.middleCurl) * tHand,
-        ringCurl: gA0.ringCurl + (gB0.ringCurl - gA0.ringCurl) * tHand,
-        pinkyCurl: gA0.pinkyCurl + (gB0.pinkyCurl - gA0.pinkyCurl) * tHand,
+        thumbCurl: cCurl(gA0.thumbCurl + (gB0.thumbCurl - gA0.thumbCurl) * tHand + idleBias * 0.5),
+        indexCurl: cCurl(gA0.indexCurl + (gB0.indexCurl - gA0.indexCurl) * tHand + idleBias * 0.8),
+        middleCurl: cCurl(gA0.middleCurl + (gB0.middleCurl - gA0.middleCurl) * tHand + idleBias),
+        ringCurl: cCurl(gA0.ringCurl + (gB0.ringCurl - gA0.ringCurl) * tHand + idleBias * 1.1),
+        pinkyCurl: cCurl(gA0.pinkyCurl + (gB0.pinkyCurl - gA0.pinkyCurl) * tHand + idleBias * 1.2),
         spread: gA0.spread + (gB0.spread - gA0.spread) * tHand,
       }
 
@@ -1272,7 +1542,7 @@ export function solveMotionIntent(
             ? vNorm([sSign * 0.65, 0.72, -0.25])
             : vNorm([sSign * 0.72, 0.12, -0.68])
           const outwardArcDir = rootDyn ? qRotate(qRootDyn, rawArcDir) : rawArcDir
-          const bulge = nearPartner ? 0.38 : (isFaceA || isFaceB || isWaistA || isWaistB) ? 0.14 : 0.16
+          const bulge = nearPartner ? 0.38 : (isFaceA || isFaceB || isWaistA || isWaistB) ? Math.min(0.14, lmaBulgeScale) : lmaBulgeScale
           targetPos = slerpAroundPivot(shoulderWorld, resA.pos, resB.pos, tArm, outwardArcDir, bulge)
         }
 
@@ -1341,7 +1611,7 @@ export function solveMotionIntent(
           // Continuous 6-DOF hand orientation: solve Beat A & Beat B hand world rotations independently, then SLERP!
           const handGoalOf = (res: ReturnType<typeof resolveHandTarget>): Quat => {
             if (!res.active || res.palmMode === "natural" || !arm.restFingerDir || !arm.restPalmNormal) return qForeWorld
-            const { palmN, fingerDir } = computeHandFrameHint(res.palmMode, res.normal, res.targetName, sSign)
+            const { palmN, fingerDir } = computeHandFrameHint(res.palmMode, res.normal, res.targetName, sSign, res.floorGoal)
             return qBasisToBasis(arm.restFingerDir, arm.restPalmNormal, fingerDir, palmN)
           }
 
@@ -1410,7 +1680,9 @@ export function solveMotionIntent(
           const fkNow = solveFkSnapshot(bones, restWorld, localRots, localTrans)
           const pts: Array<{ pt: V3; isTip: boolean }> = [
             { pt: curSol.endPos, isTip: false },
+            { pt: vLerp(curSol.elbowPos, curSol.endPos, 0.75), isTip: false },
             { pt: vLerp(curSol.elbowPos, curSol.endPos, 0.5), isTip: false },
+            { pt: vLerp(curSol.elbowPos, curSol.endPos, 0.25), isTip: false },
           ]
           for (const tipJp of tipBoneJps) {
             const idx = bones.indexByJp.get(tipJp)
@@ -1491,8 +1763,12 @@ export function solveMotionIntent(
         // CRITICAL FINAL INVARIANT: Elliptical hard-core collision push-out ALWAYS runs LAST!
         for (let pass = 0; pass < 2 && pen.maxPushLen > 0.015; pass++) {
           targetPos = vAdd(targetPos, pen.maxPush)
+          if (floorHandContactW > 0.35) targetPos[1] = Math.max(0.20, targetPos[1])
           sol = solveArmAndPalm(targetPos)
           pen = measureRealHandPenetration(sol)
+        }
+        if (floorHandContactW > 0.15) {
+          solvedFloorHands.push({ pos: sol.endPos, weight: floorHandContactW })
         }
 
         // Upgrade D: Inertial Wrist & Finger Drag / Follow-Through (authentic whip on waves & raises, masked to 0 during surface contact!)
@@ -1552,7 +1828,87 @@ export function solveMotionIntent(
           radiusA: 0.42,
           radiusB: 0.36,
         })
+      } else if (loco && (loco.runW + loco.walkW + loco.brakeW + loco.recoverW) > 0.02) {
+        // Dynamic locomotion arm swing (sprint pump / wide emergency brake flare) with verified primitives + 6-DOF palm alignment
+        const sw = side === "l" ? loco.armSwingL : loco.armSwingR
+        const armParentIdx = bones.bones[armIdx].parent
+        const armParentRot = armParentIdx >= 0 ? (fk.rot.get(armParentIdx) ?? IDENTITY) : IDENTITY
+        const armPos = fk.pos.get(armIdx)!
+
+        const qUpperLocalDir = qMul(rotLimbSwingForward(sw.fwdDeg), rotLimbAbduct(side, sw.outDeg))
+        const upperDirChar = vNorm(qRotate(qUpperLocalDir, [0, -1, 0]))
+        const foreDirChar = vNorm(qRotate(qMul(qUpperLocalDir, rotLimbSwingForward(sw.elbowDeg)), [0, -1, 0]))
+        const upperDirW = rootDyn ? qRotate(qRootDyn, upperDirChar) : upperDirChar
+        const foreDirW = rootDyn ? qRotate(qRootDyn, foreDirChar) : foreDirChar
+
+        const elbowW = vAdd(armPos, vScale(upperDirW, arm.upperLen))
+        const wristGoal = vAdd(elbowW, vScale(foreDirW, arm.foreLen))
+        const poleBase: V3 = [sSign * 0.40, -0.35, 0.90]
+        const poleDir = rootDyn ? vNorm(qRotate(qRootDyn, poleBase)) : vNorm(poleBase)
+        const { K, endPos } = solveTwoBoneMid(armPos, wristGoal, arm.upperLen, arm.foreLen, poleDir)
+
+        const qUpperW = qFromTwoVectors(arm.restUpperDir, vNorm(vSub(K, armPos)))
+        const qArmLocal = qMul(qConj(armParentRot), qUpperW)
+        const foreAfterArm = qRotate(qUpperW, arm.restForeDir)
+        const qElbDelta = qFromTwoVectors(foreAfterArm, vNorm(vSub(endPos, K)))
+        const qElbLocal = qMul(qConj(qUpperW), qMul(qElbDelta, qUpperW))
+        const qForeWorld = qMul(qUpperW, qElbLocal)
+        localRots.set(arm.armJp, qArmLocal)
+        localRots.set(arm.elbowJp, qElbLocal)
+
+        // 6-DOF Palm Alignment: runner's palms face INWARD toward torso (eliminates A-pose zombie claws!), brake palms open down/forward
+        if (arm.restFingerDir && arm.restPalmNormal) {
+          const desiredPalmChar: V3 = sw.palmMode === "brake_open"
+            ? vNorm([0, -0.75, -0.66])
+            : vNorm([-sSign, -0.15, 0])
+          const rawPalmW = rootDyn ? qRotate(qRootDyn, desiredPalmChar) : desiredPalmChar
+          const actualForeW = vNorm(vSub(endPos, K))
+          const proj = vDot(rawPalmW, actualForeW)
+          const orthPalmW = vSub(rawPalmW, vScale(actualForeW, proj))
+          const palmN = vLen(orthPalmW) > 1e-3 ? vNorm(orthPalmW) : rawPalmW
+          const qHandGoal = qBasisToBasis(arm.restFingerDir, arm.restPalmNormal, actualForeW, palmN)
+          const qRel = qMul(qConj(qForeWorld), qHandGoal)
+          const { twist, swing } = decomposeTwistSwing(qRel, arm.wristTwistAxis ?? arm.restForeDir)
+          const clampedTwist = qClampDeg(twist, rom.forearmTwistMaxDeg)
+          const clampedSwing = qClampDeg(swing, rom.wristSwingMaxDeg)
+          if (arm.wristTwistJp && bones.indexByJp.has(arm.wristTwistJp)) {
+            localRots.set(arm.wristTwistJp, qSlerp(IDENTITY, clampedTwist, 0.65))
+            localRots.set(arm.wristJp, qMul(qSlerp(IDENTITY, clampedTwist, 0.35), clampedSwing))
+          } else {
+            localRots.set(arm.wristJp, qMul(clampedTwist, clampedSwing))
+          }
+        }
+
+        // Clean runner's fist during sprint -> wide open spread during emergency brake
+        const fw = sw.fistWeight
+        applyHandGripToFrame(side, {
+          thumbCurl: 0.08 + fw * 0.68,
+          indexCurl: 0.08 + fw * 0.78,
+          middleCurl: 0.08 + fw * 0.80,
+          ringCurl: 0.10 + fw * 0.82,
+          pinkyCurl: 0.12 + fw * 0.84,
+          spread: (1 - fw) * 0.55,
+        }, bones, localRots, arm)
       } else {
+        // Idle arm inherits synergy posture bias + subtle CoM counter-balance abduction!
+        const qNeutralArm = profile.neutralPose[arm.armJp] ?? IDENTITY
+        const counterOutDeg = intent.autoBalance !== false && !options?.overrideHandTarget
+          ? Math.max(0, Math.min(14, sSign * prevComErrX * 5.5))
+          : 0
+        const counterBackDeg = intent.autoBalance !== false && !options?.overrideHandTarget
+          ? Math.max(-6, Math.min(12, prevComErrZ * 5.0))
+          : 0
+        const armOutTotal = synArm.idleArmOutDeg + counterOutDeg
+        const armBackTotal = synArm.idleArmBackDeg + counterBackDeg
+        if (Math.abs(armOutTotal) > 0.05 || Math.abs(armBackTotal) > 0.05) {
+          localRots.set(
+            arm.armJp,
+            qMul(
+              qNeutralArm,
+              qMul(qFromAxisAngle([0, 0, 1], sSign * armOutTotal), qFromAxisAngle([0, 1, 0], -sSign * armBackTotal)),
+            ),
+          )
+        }
         // Track resting wrist position so velocity spring stays warm & continuous when arm lifts!
         const wIdx = bones.indexByJp.get(`${pPrefix}手首`)
         const restW = wIdx != null ? fk.pos.get(wIdx)! : shoulderWorld
@@ -1561,6 +1917,77 @@ export function solveMotionIntent(
         wristVelSprings[side].y.step(dt, 0, 4.2, 0.62, 0.25)
         wristVelSprings[side].z.step(dt, 0, 4.2, 0.62, 0.25)
         applyHandGripToFrame(side, gCur, bones, localRots, arm)
+      }
+    }
+
+    // ---- Layer 4.5: Generalized Dynamic Support-Polygon CoM Counter-Balance via profile.massProxy ----
+    if (intent.autoBalance !== false && !options?.overrideHandTarget && !locoTrack) {
+      const fkCom = solveFkSnapshot(bones, restWorld, localRots, localTrans)
+      const ankL = bones.indexByJp.get(profile.legs.l.ankleJp)
+      const ankR = bones.indexByJp.get(profile.legs.r.ankleJp)
+
+      const contacts: SupportContactPoint[] = []
+      for (const sd of ["l", "r"] as const) {
+        const fg = solvedFootGoals[sd]
+        if (fg && fg.groundContactW > 0.1) {
+          const spPt = fg.mode === "kneel" ? (solvedKneePos[sd] ?? fg.supportPoint) : (solvedAnklePos[sd] ?? fg.supportPoint)
+          if (spPt) contacts.push({ pos: [spPt[0], 0, spPt[2]], weight: fg.groundContactW })
+        }
+      }
+      for (const fh of solvedFloorHands) {
+        contacts.push({ pos: [fh.pos[0], 0, fh.pos[2]], weight: fh.weight })
+      }
+
+      const usingGeneralizedSupport = contacts.length !== 2 || solvedFloorHands.length > 0 ||
+        solvedFootGoals.l?.hasExplicitIntent || solvedFootGoals.r?.hasExplicitIntent
+
+      if (usingGeneralizedSupport && contacts.length > 0) {
+        const desiredWorldOffset = rootDyn
+          ? qRotate(qRootDyn, [weightTarget * hipSpreadX * 0.72, 0, -0.35])
+          : ([weightTarget * hipSpreadX * 0.72, 0, -0.35] as V3)
+        const mcb = computeMultiContactBalance(profile, bones, fkCom.pos, fkCom.rot, contacts, desiredWorldOffset)
+        if (mcb) {
+          const localErr = rootDyn
+            ? qRotate(qConj(qRootDyn), [mcb.errX, 0, mcb.errZ])
+            : ([mcb.errX, 0, mcb.errZ] as V3)
+          prevComErrX = localErr[0]
+          prevComErrZ = localErr[2]
+          const localDelta = rootDyn
+            ? qRotate(qConj(qRootDyn), [mcb.deltaX, 0, mcb.deltaZ])
+            : ([mcb.deltaX, 0, mcb.deltaZ] as V3)
+          const walkAtten = (1 - (walkAmpByFrame[frame] ?? 0)) * (solvedFloorHands.length >= 2 ? 0.0 : 1.0)
+          const freq = mcb.contactCount === 1 ? 2.8 : 2.4
+          const corrX = sprComX.step(dt, localDelta[0] * walkAtten, freq, 0.92, 0.0)
+          const corrZ = sprComZ.step(dt, localDelta[2] * walkAtten, freq, 0.92, 0.0)
+          const curCenter = localTrans.get("センター") ?? [0, 0, 0]
+          localTrans.set("センター", [curCenter[0] + corrX, curCenter[1], curCenter[2] + corrZ])
+          solveLegsIk()
+        }
+      } else {
+        const com = computeBodyCom(profile, bones, fkCom.pos, fkCom.rot)
+        if (com && ankL != null && ankR != null) {
+          const pL = fkCom.pos.get(ankL)!
+          const pR = fkCom.pos.get(ankR)!
+          const footCenter: V3 = [(pL[0] + pR[0]) * 0.5, (pL[1] + pR[1]) * 0.5, (pL[2] + pR[2]) * 0.5]
+          const desiredWorldOffset = rootDyn
+            ? qRotate(qRootDyn, [weightTarget * hipSpreadX * 0.72, 0, -0.35])
+            : ([weightTarget * hipSpreadX * 0.72, 0, -0.35] as V3)
+          const desiredLocalOffsetZ = -0.35
+          const desiredLocal = rootDyn ? qRotate(qConj(qRootDyn), [com[0] - footCenter[0], 0, com[2] - footCenter[2]]) : [com[0] - footCenter[0], 0, com[2] - footCenter[2]]
+          const errLocalX = weightTarget * hipSpreadX * 0.72 - desiredLocal[0]
+          const errLocalZ = desiredLocalOffsetZ - desiredLocal[2]
+          prevComErrX = errLocalX
+          prevComErrZ = errLocalZ
+
+          const cb = computeComCounterBalance(com, footCenter, desiredWorldOffset[0], desiredWorldOffset[2])
+          const localDelta = rootDyn ? qRotate(qConj(qRootDyn), [cb.deltaX, 0, cb.deltaZ]) : ([cb.deltaX, 0, cb.deltaZ] as V3)
+          const walkAtten = 1 - (walkAmpByFrame[frame] ?? 0)
+          const corrX = sprComX.step(dt, localDelta[0] * walkAtten, 2.4, 0.92, 0.0)
+          const corrZ = sprComZ.step(dt, localDelta[2] * walkAtten, 2.4, 0.92, 0.0)
+          const curCenter = localTrans.get("センター") ?? [0, 0, 0]
+          localTrans.set("センター", [curCenter[0] + corrX, curCenter[1], curCenter[2] + corrZ])
+          solveLegsIk()
+        }
       }
     }
 
@@ -1693,8 +2120,8 @@ export function solveMotionIntent(
         const gravity = isHair ? 14.0 : 28.0
         // Cone clamp measured against targetDrapeDir (anchored to rigid skeleton + gravity, NEVER compounds per-link curl!)
         const maxConeDeg = node.maxConeDeg ?? (isHair
-          ? Math.min(22, 10 + node.depth * 3.0)
-          : Math.min(28, 12 + node.depth * 2.2))
+          ? Math.min(26, 10 + node.depth * 3.5)
+          : Math.min(rootPos[1] < 4.5 ? 72 : 28, (rootPos[1] < 4.5 ? 42 : 12) + node.depth * 2.5))
 
         const vel = vScale(vSub(curTip, prevTip), drag)
         const springPull = vScale(vSub(restTip, curTip), stiffness)
@@ -1730,6 +2157,17 @@ export function solveMotionIntent(
           }
         }
 
+        // Floor Collision Clamp: prevent hair/ribbons/coat tails from punching below y=0 on yoga/floor poses
+        if (candTip[1] < 0.16) {
+          const flatDir: V3 = [
+            candTip[0] - rootPos[0],
+            Math.max(0.04, 0.16 - rootPos[1]),
+            candTip[2] - rootPos[2],
+          ]
+          candDir = vNorm(vLen(flatDir) > 1e-4 ? flatDir : [0, 0.25, 1])
+          candTip = vAdd(rootPos, vScale(candDir, node.segLen))
+        }
+
         const qDeltaWorld = qFromTwoVectors(restDirParentWorld, candDir)
         const qWorld = qNorm(qMul(qDeltaWorld, parentRot))
         const qLocal = qNorm(qMul(qConj(parentRot), qWorld))
@@ -1753,7 +2191,23 @@ export function solveMotionIntent(
 
     if (options?.onFrameSolved) {
       const fkFinal = solveFkSnapshot(bones, restWorld, localRots, localTrans)
-      options.onFrameSolved(frame, fkFinal, worldHulls)
+      const finalSelfHulls: WorldHull[] = profile.capsules.map((cap) => {
+        const idx = bones.indexByJp.get(cap.boneJp)
+        if (idx == null) return null
+        const bp = fkFinal.pos.get(idx)!
+        const br = fkFinal.rot.get(idx)!
+        return {
+          id: cap.id,
+          bonePos: bp,
+          boneRot: br,
+          a: vAdd(bp, qRotate(br, cap.localA)),
+          b: vAdd(bp, qRotate(br, cap.localB)),
+          radiusA: cap.radiusA ?? cap.radius,
+          radiusB: cap.radiusB ?? cap.radius,
+          slices: cap.slices,
+        }
+      }).filter((c): c is NonNullable<typeof c> => c !== null)
+      options.onFrameSolved(frame, fkFinal, finalSelfHulls)
     }
   }
 
@@ -1825,5 +2279,7 @@ export function solveMotionIntent(
     decimatedKeyCount: boneKeys.length,
     morphKeyCount: morphKeys.length,
     solveTimeMs: Number((performance.now() - tStart).toFixed(1)),
+    resolvedBeats: beats,
+    timingWarnings: timeline.warnings,
   }
 }

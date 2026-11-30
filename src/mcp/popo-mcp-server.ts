@@ -43,6 +43,7 @@ import { LEXICON, expandLexiconSegment } from "../lib/motion-lexicon.ts"
 import { critiquePoseVmd, parsePoseTextsAndTimeline } from "../lib/pose-critic.ts"
 import { auditVmd } from "../lib/pose-audit.ts"
 import { buildBoneTracks, readVmdBoneKeys, samplePoseTransforms } from "../lib/fk.ts"
+import { renderBlenderDiagnosticSheet } from "../lib/blender-diagnostic.ts"
 import { buildRigProfile, RIG_PROFILE_VERSION } from "../lib/rig-profile.ts"
 import { solveMotionIntent, type MotionIntent } from "../lib/rig-solver.ts"
 import { solveDuoMotionIntent, type DuoMotionIntent } from "../lib/duo-solver.ts"
@@ -354,18 +355,18 @@ function describeGroundEn(fin: FinalizeResult): string {
 }
 
 /** 外部 VMD（无 MPL 源）的逐帧贴地摘要。 */
-function groundSummaryOf(bones: PmxBones, vmd: Uint8Array, allowSingleFootStep = false) {
+function groundSummaryOf(bones: PmxBones, vmd: Uint8Array, allowSingleFootStep = false, allowRunFlight = false) {
   const m = measureGroundErrorVmd(vmd, bones)
   if (!m) return null
   const summary = summarizeGroundMeasure(m)
-  if (!allowSingleFootStep) return summary
+  if (!allowSingleFootStep && !allowRunFlight) return summary
   let walkOffending = 0
   const tol = m.tolerance
   for (let f = 0; f < m.error.l.length; f++) {
     const el = m.error.l[f]
     const er = m.error.r[f]
     const sunk = el < -tol || er < -tol
-    const bothFloating = el > tol && er > tol
+    const bothFloating = allowRunFlight ? false : (el > tol && er > tol)
     if (sunk || bothFloating) walkOffending++
   }
   return { ...summary, offendingFrames: walkOffending }
@@ -893,7 +894,7 @@ const TOOLS = [
       properties: {
         intent: {
           type: "object",
-          description: "MotionIntent JSON: { title?, fps?, breathing?, autoBlink?, secondaryPhysics?, obstacles?: [{ id?, a: [x,y,z], b: [x,y,z], radius }], beats: [{ at, effort?, passThrough?, stance?, spine?, hand_l?, hand_r?, gaze?, face? }] }",
+          description: "MotionIntent JSON: { title?, fps?, breathing?, autoBlink?, autoBalance?, secondaryPhysics?, obstacles?: [{ id?, a: [x,y,z], b: [x,y,z], radius }], beats: [{ at?, duration?: number|'snap'|'brisk'|'natural'|'lingering', hold?: number|'none'|'beat'|'long', after?: { beatIndex?, overlap? }, root?: { pos?: [number, number], yawDeg?: number, gait?: 'idle'|'walk'|'run'|'brake'|'recover', cadence?: number }, pelvis?: { heightCm?, offsetCm?: [x,y,z], pitchDeg?, rollDeg?, yawDeg?, contact?: 'none'|'floor' }, foot_l?: { mode: 'floor'|'reach'|'kneel', target?: string|[xCm,zCm]|[xCm,yCm,zCm], offsetCm?, kneePole?: 'forward'|'outward'|'inward'|'up'|'down'|[x,y,z], footPitchDeg?, toeBendDeg? }, foot_r?: { mode: 'floor'|'reach'|'kneel', target?: string|[xCm,zCm]|[xCm,yCm,zCm], offsetCm?, kneePole?, footPitchDeg?, toeBendDeg? }, effort?, lma?: { weight?, time?, space?, flow? }, initiate?: 'eyes'|'head'|'chest'|'hip'|'hand_l'|'hand_r', synergy?: { contrapposto_l?, contrapposto_r?, shy_inward?, confident_open?, coy_lean?, relaxed_slouch?, alert_ready?, bashful_twist?, elated_lift?, weary_heavy? }, passThrough?, stance?, spine?, hand_l?: { mode: 'rest'|'reach'|'floor', target?, offsetCm?, arc?, elbowPole?: 'natural'|'back_out'|'inward'|'up'|[x,y,z], endEffector?, palm?, fingersDir?: 'forward'|'outward'|'inward'|'backward', grip? }, hand_r?, gaze?, face? }] }",
         },
         modelId: { type: "string", description: "Model id (default: topaz)" },
         pmxPath: { type: "string", description: "Optional local .pmx path overriding modelId" },
@@ -936,6 +937,25 @@ const TOOLS = [
         maxTiles: { type: "number", description: "Max storyboard tiles when renderViews=true (default: 6)" },
       },
       required: ["intent"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "render_blender_diagnostic_sheet",
+    description:
+      "Render a 2x2 diagnostic contact sheet (Front Ortho, Side Ortho, 3/4 Hero Persp, Top-Down Ortho) directly from the connected Blender GUI with temporary 3D overlays (ground contact status rings, CoM plumb line, support polygon, spine polyline) + structured geometry telemetry JSON (heights in cm, actual skinned mesh min_z_cm, joint angles, CoM inside support). Automatically cleans up overlays and restores scene state.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        frame: { type: "number", description: "Frame index to inspect (default: current Blender timeline frame)" },
+        armatureName: { type: "string", description: "Optional armature object name override" },
+        outPngPath: { type: "string", description: "Optional output PNG path (default: .tmp/blender-diag-f<frame>.png)" },
+        tileSize: { type: "number", description: "Tile size in pixels for each quadrant (default: 512 -> 1024x1024 grid)" },
+        showOverlays: { type: "boolean", description: "Render 3D diagnostic overlays (CoM plumb, support polygon, spine polyline, contact rings). Default: true" },
+        engine: { type: "string", enum: ["workbench", "eevee"], description: "Blender render engine (default: workbench)" },
+        host: { type: "string", description: "Blender MCP socket host (default: BLENDER_HOST or 127.0.0.1)" },
+        port: { type: "number", description: "Blender MCP socket port (default: BLENDER_PORT or 9876)" },
+      },
       additionalProperties: false,
     },
   },
@@ -1868,7 +1888,14 @@ function loadOrBuildRigProfile(entry: ResolvedModelEntry, bones: PmxBones, rebui
 }
 
 function buildIntentCriticContext(
-  beats: Array<{ at: number; hand_l?: { target?: unknown }; hand_r?: { target?: unknown } }>,
+  beats: Array<{
+    at: number
+    hand_l?: { mode?: string; target?: unknown }
+    hand_r?: { mode?: string; target?: unknown }
+    pelvis?: { heightCm?: number; pitchDeg?: number; rollDeg?: number; contact?: string }
+    foot_l?: { mode?: string }
+    foot_r?: { mode?: string }
+  }>,
   raisedContactsAt?: Set<number>,
 ): string {
   const isRaised = (t: unknown) =>
@@ -1883,6 +1910,24 @@ function buildIntentCriticContext(
     const body: string[] = []
     if (lRaised) body.push("  reach hand_l to wave;")
     if (rRaised) body.push("  reach hand_r to wave;")
+    if (b.hand_l?.mode === "floor" || b.hand_r?.mode === "floor") body.push("  floor_contact;")
+    if (
+      b.pelvis &&
+      (Math.abs(b.pelvis.pitchDeg ?? 0) > 25 ||
+        Math.abs(b.pelvis.rollDeg ?? 0) > 15 ||
+        b.pelvis.contact === "floor" ||
+        b.pelvis.heightCm != null)
+    ) {
+      body.push("  pelvis_pitched;")
+      body.push("  base bend forward 1;")
+    }
+    if (b.foot_l?.mode === "reach" || b.foot_r?.mode === "reach") {
+      body.push("  foot_reach;")
+      body.push("  kick;")
+    }
+    if (b.foot_l?.mode === "kneel" || b.foot_r?.mode === "kneel") {
+      body.push("  foot_kneel;")
+    }
     if (body.length > 0) {
       const pname = `b_${i}`
       poses.push(`@pose ${pname} {\n${body.join("\n")}\n}`)
@@ -1916,11 +1961,16 @@ function buildIntentCriticContext(
     const critic = critiquePoseVmd(
       bones,
       solved.vmd,
-      buildIntentCriticContext(intent.beats),
+      buildIntentCriticContext(solved.resolvedBeats ?? (intent.beats as Array<{ at: number; hand_l?: { mode?: string; target?: unknown }; hand_r?: { mode?: string; target?: unknown }; pelvis?: { heightCm?: number; pitchDeg?: number; rollDeg?: number; contact?: string }; foot_l?: { mode?: string }; foot_r?: { mode?: string } }>)),
       [{ index: 0, start: 0, end: solved.durationSec }],
     )
     const audit = auditVmd(solved.vmd, bones)
-    const ground = groundSummaryOf(bones, solved.vmd)
+    const hasLocomotion = intent.beats.some((b) => b.root != null)
+    const hasRun = intent.beats.some((b) => b.root?.gait === "run")
+    const hasMultiContactLegs = intent.beats.some(
+      (b) => b.pelvis != null || b.foot_l != null || b.foot_r != null || b.hand_l?.mode === "floor" || b.hand_r?.mode === "floor",
+    )
+    const ground = groundSummaryOf(bones, solved.vmd, hasLocomotion || hasMultiContactLegs, hasRun || hasMultiContactLegs)
     const ok = Boolean(critic?.passed && (!ground || ground.offendingFrames === 0))
 
     return {
@@ -1940,6 +1990,7 @@ function buildIntentCriticContext(
               decimatedKeyCount: solved.decimatedKeyCount,
               morphKeyCount: solved.morphKeyCount,
               solveTimeMs: solved.solveTimeMs,
+              ...(solved.timingWarnings && solved.timingWarnings.length > 0 ? { timingWarnings: solved.timingWarnings } : {}),
               critic,
               audit: audit ? { violations: audit.violations } : null,
               groundContact: ground,
@@ -2128,6 +2179,32 @@ function buildIntentCriticContext(
       if (!userPath && fs.existsSync(absPath)) {
         fs.unlinkSync(absPath)
       }
+    }
+  }
+
+  if (name === "render_blender_diagnostic_sheet") {
+    const outRel = typeof args.outPngPath === "string" && args.outPngPath.trim()
+      ? path.resolve(ROOT_DIR, args.outPngPath.trim())
+      : undefined
+    const res = await renderBlenderDiagnosticSheet({
+      frame: typeof args.frame === "number" ? args.frame : undefined,
+      armatureName: typeof args.armatureName === "string" ? args.armatureName : undefined,
+      outPngPath: outRel,
+      tileSize: typeof args.tileSize === "number" ? args.tileSize : undefined,
+      showOverlays: typeof args.showOverlays === "boolean" ? args.showOverlays : undefined,
+      engine: args.engine === "eevee" ? "eevee" : "workbench",
+      blender: {
+        host: typeof args.host === "string" ? args.host : undefined,
+        port: typeof args.port === "number" ? args.port : undefined,
+        timeoutMs: 120_000,
+      },
+    })
+    const pngBytes = fs.readFileSync(res.outPngPath)
+    return {
+      content: [
+        { type: "image", data: pngBytes.toString("base64"), mimeType: "image/png" },
+        { type: "text", text: JSON.stringify(res, null, 2) },
+      ],
     }
   }
 

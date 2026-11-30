@@ -286,6 +286,7 @@ export function solveDuoMotionIntent(
       fps,
       breathing: duoIntent.breathing,
       autoBlink: duoIntent.autoBlink,
+      autoBalance: false,
       secondaryPhysics: duoIntent.secondaryPhysics,
       ...(localObstacles ? { obstacles: localObstacles } : {}),
       beats: beats.map((b) => {
@@ -293,6 +294,9 @@ export function solveDuoMotionIntent(
         return {
           at: b.at,
           effort: sideBeat.effort ?? b.effort ?? "soft",
+          lma: sideBeat.lma,
+          initiate: sideBeat.initiate,
+          synergy: sideBeat.synergy,
           passThrough: sideBeat.passThrough ?? b.passThrough,
           stance: sideBeat.stance,
           spine: sideBeat.spine,
@@ -571,9 +575,9 @@ export function solveDuoMotionIntent(
       const dz = localTgt[2] - headInDynLocal[2]
       const horiz = Math.hypot(dx, dz)
       if (horiz < 1e-4) return null
-      // MMD fk qRotate(+deg Y, [0,0,-1]) turns toward -X, and +deg X turns toward +Y
-      const yawDeg = Math.atan2(-dx, -dz) / DEG
-      const pitchDeg = Math.atan2(dy, horiz) / DEG
+      // +yawDeg turns toward +X (left), +pitchDeg pitches down (-Y)
+      const yawDeg = Math.atan2(dx, -dz) / DEG
+      const pitchDeg = Math.atan2(-dy, horiz) / DEG
       return { headYawDeg: yawDeg, headPitchDeg: pitchDeg }
     }
 
